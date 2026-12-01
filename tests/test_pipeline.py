@@ -1,0 +1,184 @@
+"""Integration tests for voice training and resumable long-form cover pipelines."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from michael_bubblai.config import AppSettings, StoragePaths
+from michael_bubblai.pipeline import (
+    derive_job_id,
+    generate_youtube_cover,
+    prepare_voice_clips,
+    train_voice_model,
+)
+from michael_bubblai.rvc_engine import VoiceConverter, VoiceTrainer
+from michael_bubblai.separator import StemSeparator
+from michael_bubblai.state import JobStage, StateStore, VoiceStatus
+from michael_bubblai.youtube import YouTubeDownloadResult
+
+
+def _make_fake_runner(duration_seconds: float = 650.0) -> object:
+    probe_payload = json.dumps(
+        {
+            "format": {"duration": str(duration_seconds)},
+            "streams": [
+                {"codec_type": "video"},
+                {"codec_type": "audio", "sample_rate": "44100", "channels": 2},
+            ],
+        }
+    )
+
+    def runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "ffprobe":
+            return subprocess.CompletedProcess(cmd, 0, stdout=probe_payload, stderr="")
+        if cmd[0] == "ffmpeg":
+            Path(cmd[-1]).parent.mkdir(parents=True, exist_ok=True)
+            Path(cmd[-1]).write_bytes(b"ffmpeg-output")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    return runner
+
+
+class _FakeSepBackend:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def separate_file(
+        self,
+        input_audio: Path,
+        output_dir: Path,
+        *,
+        model_filename: str,
+        cache_dir: Path,
+        log_path: Path | None = None,
+    ) -> list[Path]:
+        self.calls += 1
+        output_dir.mkdir(parents=True, exist_ok=True)
+        vocals = output_dir / f"{input_audio.stem}_(Vocals).wav"
+        inst = output_dir / f"{input_audio.stem}_(Instrumental).wav"
+        vocals.write_bytes(b"vocals")
+        inst.write_bytes(b"inst")
+        return [vocals, inst]
+
+
+class _FlakyApplioBackend:
+    def __init__(self, applio_dir: Path, *, fail_on_infer_call: int | None = None) -> None:
+        self._applio_dir = applio_dir
+        self.fail_on_infer_call = fail_on_infer_call
+        self.infer_calls = 0
+
+    @property
+    def applio_dir(self) -> Path:
+        return self._applio_dir
+
+    def run_core(self, subcommand: str, args: list[str], *, log_path: Path | None = None) -> None:
+        if subcommand == "train":
+            name = args[args.index("--model_name") + 1]
+            logs_dir = self._applio_dir / "logs" / name
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            (logs_dir / f"{name}.pth").write_bytes(b"pth")
+        elif subcommand == "index":
+            name = args[args.index("--model_name") + 1]
+            logs_dir = self._applio_dir / "logs" / name
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            (logs_dir / f"added_{name}.index").write_bytes(b"idx")
+        elif subcommand == "infer":
+            self.infer_calls += 1
+            if self.fail_on_infer_call == self.infer_calls:
+                raise RuntimeError("Simulated Colab disconnect")
+            out_path = Path(args[args.index("--output_path") + 1])
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(b"cloned")
+
+
+def test_end_to_end_training_and_resumable_cover_pipeline(tmp_path: Path) -> None:
+    settings = AppSettings(
+        storage_root=tmp_path, chunk_duration_seconds=300, chunk_overlap_seconds=2
+    )
+    store = StateStore(StoragePaths(tmp_path))
+    runner = _make_fake_runner(duration_seconds=650.0)
+
+    clip1 = tmp_path / "take1.mp3"
+    clip1.write_bytes(b"mp3")
+    profile = prepare_voice_clips(
+        "my_voice",
+        "My Voice",
+        [clip1],
+        store=store,
+        settings=settings,
+        runner=runner,  # type: ignore[arg-type]
+    )
+    assert profile.status == VoiceStatus.CLIPS_READY
+
+    flaky_applio = _FlakyApplioBackend(tmp_path / "applio", fail_on_infer_call=2)
+    trainer = VoiceTrainer(flaky_applio)
+    trained = train_voice_model("my_voice", store=store, settings=settings, trainer=trainer)
+    assert trained.status == VoiceStatus.READY
+
+    sep_backend = _FakeSepBackend()
+    separator = StemSeparator(
+        cache_dir=store.paths.cache_root,
+        backend=sep_backend,
+        runner=runner,  # type: ignore[arg-type]
+    )
+    converter = VoiceConverter(flaky_applio)
+
+    download_calls = 0
+
+    def fake_download(
+        url: str, out_dir: Path, *, log_path: Path | None = None
+    ) -> YouTubeDownloadResult:
+        nonlocal download_calls
+        download_calls += 1
+        out_dir.mkdir(parents=True, exist_ok=True)
+        mp4 = out_dir / "source.mp4"
+        mp4.write_bytes(b"mp4")
+        return YouTubeDownloadResult(
+            url=url,
+            video_id="buble",
+            title="Christmas Fireplace",
+            duration_seconds=650.0,
+            media_path=mp4,
+        )
+
+    url = "https://www.youtube.com/watch?v=buble123"
+    # First run fails on chunk 2 (2nd infer call)
+    with pytest.raises(RuntimeError, match="Simulated Colab disconnect"):
+        generate_youtube_cover(
+            url,
+            "my_voice",
+            store=store,
+            settings=settings,
+            downloader=fake_download,
+            separator=separator,
+            converter=converter,
+            runner=runner,  # type: ignore[arg-type]
+        )
+
+    job_id = derive_job_id(url, "my_voice")
+    failed_state = store.load_job(job_id)
+    assert failed_state.stage == JobStage.FAILED
+    assert failed_state.chunks[0].converted_done is True
+    assert failed_state.chunks[1].converted_done is False
+
+    # Second run resumes cleanly: skips download, split, chunk 0, and separation of chunk 1
+    flaky_applio.fail_on_infer_call = None
+    finished = generate_youtube_cover(
+        url,
+        "my_voice",
+        store=store,
+        settings=settings,
+        downloader=fake_download,
+        separator=separator,
+        converter=converter,
+        runner=runner,  # type: ignore[arg-type]
+    )
+    assert finished.stage == JobStage.COMPLETED
+    assert finished.final_output_path is not None
+    assert Path(finished.final_output_path).exists()
+    assert download_calls == 1
+    # 3 chunks * 2 stages = 6 total separation backend calls across both runs (no duplicate work)
+    assert sep_backend.calls == 6
