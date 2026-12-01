@@ -1,0 +1,103 @@
+"""Tests for Applio / RVC v2 training, FAISS indexing, and chunked inference."""
+
+from pathlib import Path
+
+import pytest
+
+from michael_bubblai.rvc_engine import (
+    RvcEngineError,
+    RvcInferenceConfig,
+    RvcTrainingConfig,
+    SubprocessApplioBackend,
+    VoiceConverter,
+    VoiceTrainer,
+)
+
+
+class FakeApplioBackend:
+    """Mock Applio backend recording subcommands and producing fake checkpoints/audio."""
+
+    def __init__(self, applio_dir: Path) -> None:
+        self._applio_dir = applio_dir
+        self.calls: list[tuple[str, list[str]]] = []
+
+    @property
+    def applio_dir(self) -> Path:
+        return self._applio_dir
+
+    def run_core(
+        self,
+        subcommand: str,
+        args: list[str],
+        *,
+        log_path: Path | None = None,
+    ) -> None:
+        self.calls.append((subcommand, args))
+        if subcommand == "train":
+            model_name = args[args.index("--model_name") + 1]
+            logs_dir = self._applio_dir / "logs" / model_name
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            (logs_dir / f"{model_name}_150e.pth").write_bytes(b"pth-weights")
+        elif subcommand == "index":
+            model_name = args[args.index("--model_name") + 1]
+            logs_dir = self._applio_dir / "logs" / model_name
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            (logs_dir / f"added_IVF128_Flat_{model_name}.index").write_bytes(b"faiss-index")
+        elif subcommand == "infer":
+            out_path = Path(args[args.index("--output_path") + 1])
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(b"cloned-wav")
+
+
+def test_voice_trainer_runs_full_pipeline_and_exports_artifacts(tmp_path: Path) -> None:
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "clip1.wav").write_bytes(b"wav")
+    model_dir = tmp_path / "model"
+
+    backend = FakeApplioBackend(tmp_path / "applio")
+    trainer = VoiceTrainer(backend)
+    artifacts = trainer.train(
+        "crooner",
+        raw_dir,
+        model_dir,
+        config=RvcTrainingConfig(epochs=50, batch_size=4, sample_rate=40000),
+    )
+
+    assert [cmd for cmd, _ in backend.calls] == ["preprocess", "extract", "train", "index"]
+    assert artifacts.pth_path == model_dir / "crooner.pth"
+    assert artifacts.index_path == model_dir / "crooner.index"
+    assert artifacts.pth_path.exists()
+    assert artifacts.index_path.exists()
+
+
+def test_voice_converter_converts_and_skips_completed_chunks(tmp_path: Path) -> None:
+    pth = tmp_path / "crooner.pth"
+    index = tmp_path / "crooner.index"
+    lead = tmp_path / "lead.wav"
+    out = tmp_path / "cloned.wav"
+    for p in (pth, index, lead):
+        p.write_bytes(b"data")
+
+    backend = FakeApplioBackend(tmp_path / "applio")
+    converter = VoiceConverter(backend)
+
+    result = converter.convert_chunk(
+        lead,
+        out,
+        pth_path=pth,
+        index_path=index,
+        config=RvcInferenceConfig(pitch=2, index_rate=0.75, protect=0.3),
+    )
+    assert result == out and out.exists()
+    assert len(backend.calls) == 1
+
+    # Calling again skips inference when output chunk already exists
+    converter.convert_chunk(lead, out, pth_path=pth, index_path=index)
+    assert len(backend.calls) == 1
+
+
+def test_subprocess_applio_backend_errors_clearly_when_missing(tmp_path: Path) -> None:
+    backend = SubprocessApplioBackend(applio_dir=tmp_path / "missing_applio")
+    with pytest.raises(RvcEngineError, match="core.py not found"):
+        backend.run_core("infer", [])
