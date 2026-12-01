@@ -1,0 +1,168 @@
+"""Tests for ffmpeg/ffprobe media splitting, overlapping chunking, mixing, and muxing."""
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from michael_bubblai.media import (
+    build_acrossfade_filter,
+    chunk_audio,
+    compute_chunk_windows,
+    mix_stems,
+    mux_video_and_audio,
+    probe_media,
+    split_video_and_audio,
+    stitch_audio_chunks,
+)
+
+
+def _ok_proc(stdout: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
+
+
+def test_compute_chunk_windows_short_and_exact_stitch_math() -> None:
+    short = compute_chunk_windows(120.0, chunk_duration=300.0, overlap=2.0)
+    assert len(short) == 1
+    assert short[0].start_seconds == 0.0
+    assert short[0].end_seconds == 120.0
+
+    # 1-hour (3600s) with 300s chunks + 2s overlap -> 12 chunks, total stitched length == 3600s
+    one_hour = compute_chunk_windows(3600.0, chunk_duration=300.0, overlap=2.0)
+    assert len(one_hour) == 12
+    assert one_hour[0].start_seconds == 0.0
+    assert one_hour[0].end_seconds == 302.0
+    assert one_hour[1].start_seconds == 300.0
+    assert one_hour[1].end_seconds == 602.0
+    assert one_hour[-1].end_seconds == 3600.0
+
+    stitched_total = sum(w.duration_seconds for w in one_hour) - 2.0 * (len(one_hour) - 1)
+    assert stitched_total == pytest.approx(3600.0)
+
+
+def test_compute_chunk_windows_avoids_tiny_trailing_chunk() -> None:
+    # 601s with 300s + 2s overlap: remainder after 600s is 1s <= overlap, so extend chunk 1 to 601s
+    windows = compute_chunk_windows(601.0, chunk_duration=300.0, overlap=2.0)
+    assert len(windows) == 2
+    assert (windows[0].start_seconds, windows[0].end_seconds) == (0.0, 302.0)
+    assert (windows[1].start_seconds, windows[1].end_seconds) == (300.0, 601.0)
+    stitched_total = sum(w.duration_seconds for w in windows) - 2.0
+    assert stitched_total == pytest.approx(601.0)
+
+
+def test_probe_and_split_video_and_audio(tmp_path: Path) -> None:
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"mp4")
+    recorded_cmds: list[list[str]] = []
+
+    probe_json = json.dumps(
+        {
+            "format": {"duration": "65.5"},
+            "streams": [
+                {"codec_type": "video"},
+                {"codec_type": "audio", "sample_rate": "48000", "channels": 2},
+            ],
+        }
+    )
+
+    def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        recorded_cmds.append(cmd)
+        if cmd[0] == "ffprobe":
+            return _ok_proc(probe_json)
+        return _ok_proc()
+
+    info = probe_media(src, runner=fake_runner)
+    assert info.duration_seconds == 65.5
+    assert info.has_video and info.has_audio
+    assert info.sample_rate == 48000
+
+    video_out = tmp_path / "video_only.mp4"
+    audio_out = tmp_path / "audio.wav"
+    split_video_and_audio(src, video_out, audio_out, sample_rate=44100, runner=fake_runner)
+
+    video_cmd = recorded_cmds[2]
+    audio_cmd = recorded_cmds[3]
+    assert "-an" in video_cmd and "copy" in video_cmd
+    assert "-vn" in audio_cmd and "pcm_s16le" in audio_cmd
+
+
+def test_chunk_and_stitch_audio_commands(tmp_path: Path) -> None:
+    audio_wav = tmp_path / "audio.wav"
+    audio_wav.write_bytes(b"wav")
+    chunks_dir = tmp_path / "chunks"
+    cmds: list[list[str]] = []
+
+    def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        Path(cmd[-1]).write_bytes(b"chunk")
+        return _ok_proc()
+
+    chunks = chunk_audio(
+        audio_wav,
+        chunks_dir,
+        chunk_duration=300.0,
+        overlap=2.0,
+        total_duration=650.0,
+        runner=fake_runner,
+    )
+    assert len(chunks) == 3
+    assert len(cmds) == 3
+
+    stitched = stitch_audio_chunks(
+        [path for _, path in chunks],
+        tmp_path / "stitched.wav",
+        overlap=2.0,
+        runner=fake_runner,
+    )
+    assert stitched.exists()
+    assert "acrossfade=d=2.000000:c1=tri:c2=tri" in build_acrossfade_filter(3, 2.0)
+
+
+def test_mix_stems_includes_backing_vocals_and_limiter(tmp_path: Path) -> None:
+    lead = tmp_path / "lead.wav"
+    backing = tmp_path / "backing.wav"
+    inst = tmp_path / "inst.wav"
+    out = tmp_path / "mixed.wav"
+    for p in (lead, backing, inst):
+        p.write_bytes(b"wav")
+
+    cmds: list[list[str]] = []
+
+    def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        return _ok_proc()
+
+    mix_stems(
+        lead,
+        inst,
+        out,
+        backing_vocals=backing,
+        lead_gain_db=1.5,
+        instrumental_gain_db=-1.0,
+        backing_gain_db=0.0,
+        runner=fake_runner,
+    )
+    cmd_str = " ".join(cmds[0])
+    assert "amix=inputs=3:duration=longest:normalize=0" in cmd_str
+    assert "alimiter=limit=0.98" in cmd_str
+
+
+def test_mux_video_and_audio_stream_copies_video(tmp_path: Path) -> None:
+    video = tmp_path / "video_only.mp4"
+    audio = tmp_path / "final.wav"
+    out = tmp_path / "final.mp4"
+    video.write_bytes(b"v")
+    audio.write_bytes(b"a")
+
+    cmds: list[list[str]] = []
+
+    def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        return _ok_proc()
+
+    mux_video_and_audio(video, audio, out, runner=fake_runner)
+    cmd = cmds[0]
+    assert "-c:v" in cmd and cmd[cmd.index("-c:v") + 1] == "copy"
+    assert "-shortest" in cmd
+    assert "aac" in cmd
