@@ -1,0 +1,40 @@
+# Python & uv
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+.venvs/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Environment & OS
+.env
+.env.*
+.DS_Store
+
+# Runtime data, media, and ML checkpoints
+data/
+models/
+vendor/
+*.pth
+*.pt
+*.ckpt
+*.onnx
+*.index
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.mp4
+*.mkv
+*.webm
