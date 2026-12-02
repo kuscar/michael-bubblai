@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -13,6 +15,26 @@ from michael_bubblai.config import AppSettings, is_colab_environment
 from michael_bubblai.media import CommandRunner, run_media_command
 
 
+def _build_pip_env() -> dict[str, str] | None:
+    """Populate `SDKROOT` on macOS so source wheels (e.g. diffq, webrtcvad) compile cleanly."""
+    if sys.platform != "darwin" or os.environ.get("SDKROOT"):
+        return None
+    if shutil.which("xcrun") is None:
+        return None
+    proc = subprocess.run(
+        ["xcrun", "--show-sdk-path"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    sdk_path = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not sdk_path:
+        return None
+    env = os.environ.copy()
+    env["SDKROOT"] = sdk_path
+    return env
+
+
 class RuntimeStatus(BaseModel):
     """Summary of local or Colab runtime capabilities and cached dependencies."""
 
@@ -22,6 +44,7 @@ class RuntimeStatus(BaseModel):
     has_ffmpeg: bool
     has_ffprobe: bool
     gpu_name: str | None
+    accelerator: str
     storage_root: Path
     applio_dir: Path
     applio_ready: bool
@@ -44,8 +67,18 @@ def detect_gpu_name() -> str | None:
     return lines[0] if lines else None
 
 
+def detect_accelerator(gpu_name: str | None = None) -> str:
+    """Return a concise accelerator identifier: `cuda:<gpu>`, `mps`, or `cpu`."""
+    resolved_gpu = detect_gpu_name() if gpu_name is None else gpu_name
+    if resolved_gpu:
+        return f"cuda:{resolved_gpu}"
+    if platform.system() == "Darwin" and platform.machine() == "arm64":
+        return "mps"
+    return "cpu"
+
+
 def check_runtime_status(settings: AppSettings | None = None) -> RuntimeStatus:
-    """Inspect environment binaries, GPU availability, storage root, and ML engine readiness."""
+    """Inspect environment binaries, GPU/MPS availability, storage root, and ML readiness."""
     cfg = settings or AppSettings()
     paths = cfg.get_storage_paths()
     applio_dir = paths.cache_root / "applio"
@@ -60,13 +93,15 @@ def check_runtime_status(settings: AppSettings | None = None) -> RuntimeStatus:
         except ImportError:
             sep_importable = False
 
+    gpu_name = detect_gpu_name()
     return RuntimeStatus(
         in_colab=is_colab_environment(),
         python_version=sys.version.split()[0],
         has_uv=shutil.which("uv") is not None,
         has_ffmpeg=shutil.which("ffmpeg") is not None,
         has_ffprobe=shutil.which("ffprobe") is not None,
-        gpu_name=detect_gpu_name(),
+        gpu_name=gpu_name,
+        accelerator=detect_accelerator(gpu_name),
         storage_root=paths.root,
         applio_dir=applio_dir,
         applio_ready=(applio_dir / "core.py").exists(),
@@ -87,11 +122,15 @@ def setup_separator_env(
         return cli_path
 
     venv_dir.parent.mkdir(parents=True, exist_ok=True)
-    runner(["uv", "venv", "--python", "3.11", str(venv_dir)], log_path=log_path)
+    runner(["uv", "venv", "--allow-existing", "--python", "3.11", str(venv_dir)], log_path=log_path)
     pkg = "audio-separator[gpu]" if use_gpu else "audio-separator[cpu]"
+    pip_env = _build_pip_env()
+    pip_kwargs: dict[str, object] = {"log_path": log_path}
+    if pip_env is not None:
+        pip_kwargs["env"] = pip_env
     runner(
         ["uv", "pip", "install", "--python", str(venv_dir / "bin" / "python"), pkg],
-        log_path=log_path,
+        **pip_kwargs,
     )
     return cli_path
 
@@ -101,6 +140,7 @@ def setup_applio(
     venv_dir: Path = Path(".venvs/rvc"),
     *,
     repo_url: str = "https://github.com/IAHispano/Applio.git",
+    download_prerequisites: bool = False,
     log_path: Path | None = None,
     runner: CommandRunner = run_media_command,
 ) -> tuple[Path, Path]:
@@ -110,13 +150,37 @@ def setup_applio(
         runner(["git", "clone", "--depth", "1", repo_url, str(applio_dir)], log_path=log_path)
 
     python_path = venv_dir / "bin" / "python"
-    if not python_path.exists():
+    installed_marker = venv_dir / ".applio-deps-installed"
+    if not installed_marker.exists():
         venv_dir.parent.mkdir(parents=True, exist_ok=True)
-        runner(["uv", "venv", "--python", "3.11", str(venv_dir)], log_path=log_path)
-        req_file = applio_dir / "requirements.txt"
+        runner(
+            ["uv", "venv", "--allow-existing", "--python", "3.11", str(venv_dir)],
+            log_path=log_path,
+        )
+        req_engine = applio_dir / "requirements-engine.txt"
+        req_file = req_engine if req_engine.exists() else (applio_dir / "requirements.txt")
         if req_file.exists():
+            pip_env = _build_pip_env()
+            pip_kwargs: dict[str, object] = {"log_path": log_path}
+            if pip_env is not None:
+                pip_kwargs["env"] = pip_env
             runner(
                 ["uv", "pip", "install", "--python", str(python_path), "-r", str(req_file)],
+                **pip_kwargs,
+            )
+        if venv_dir.exists():
+            installed_marker.write_text("ok\n", encoding="utf-8")
+
+    if download_prerequisites:
+        rmvpe_path = applio_dir / "rvc" / "models" / "predictors" / "rmvpe.pt"
+        if not rmvpe_path.exists():
+            runner(
+                [
+                    str(python_path),
+                    str(applio_dir / "core.py"),
+                    "prerequisites",
+                    "--no-exe",
+                ],
                 log_path=log_path,
             )
 

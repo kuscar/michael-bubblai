@@ -76,12 +76,12 @@ class _FlakyApplioBackend:
 
     def run_core(self, subcommand: str, args: list[str], *, log_path: Path | None = None) -> None:
         if subcommand == "train":
-            name = args[args.index("--model_name") + 1]
+            name = args[args.index("--model-name") + 1]
             logs_dir = self._applio_dir / "logs" / name
             logs_dir.mkdir(parents=True, exist_ok=True)
             (logs_dir / f"{name}.pth").write_bytes(b"pth")
         elif subcommand == "index":
-            name = args[args.index("--model_name") + 1]
+            name = args[args.index("--model-name") + 1]
             logs_dir = self._applio_dir / "logs" / name
             logs_dir.mkdir(parents=True, exist_ok=True)
             (logs_dir / f"added_{name}.index").write_bytes(b"idx")
@@ -89,7 +89,7 @@ class _FlakyApplioBackend:
             self.infer_calls += 1
             if self.fail_on_infer_call == self.infer_calls:
                 raise RuntimeError("Simulated Colab disconnect")
-            out_path = Path(args[args.index("--output_path") + 1])
+            out_path = Path(args[args.index("--output-path") + 1])
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(b"cloned")
 

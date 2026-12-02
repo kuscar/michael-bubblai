@@ -14,6 +14,7 @@ def test_check_runtime_status_and_setup_helpers(tmp_path: Path) -> None:
     status = check_runtime_status(settings)
     assert status.storage_root == tmp_path.resolve()
     assert status.applio_ready is False
+    assert status.accelerator in {"mps", "cpu"} or status.accelerator.startswith("cuda:")
 
     cmds: list[list[str]] = []
 
@@ -23,7 +24,7 @@ def test_check_runtime_status_and_setup_helpers(tmp_path: Path) -> None:
             target = Path(cmd[-1])
             target.mkdir(parents=True, exist_ok=True)
             (target / "core.py").write_text("# core", encoding="utf-8")
-            (target / "requirements.txt").write_text("numpy\n", encoding="utf-8")
+            (target / "requirements-engine.txt").write_text("numpy\n", encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     sep_venv = tmp_path / ".venvs" / "sep"
@@ -33,9 +34,13 @@ def test_check_runtime_status_and_setup_helpers(tmp_path: Path) -> None:
 
     applio_dir = tmp_path / "cache" / "applio"
     rvc_venv = tmp_path / ".venvs" / "rvc"
-    cloned_dir, rvc_py = setup_applio(applio_dir, rvc_venv, runner=fake_runner)
+    cloned_dir, rvc_py = setup_applio(
+        applio_dir, rvc_venv, download_prerequisites=True, runner=fake_runner
+    )
     assert (cloned_dir / "core.py").exists()
     assert rvc_py == rvc_venv / "bin" / "python"
+    assert any("requirements-engine.txt" in arg for cmd in cmds for arg in cmd)
+    assert any("prerequisites" in cmd and "--no-exe" in cmd for cmd in cmds)
 
 
 def test_notebook_json_and_all_code_cells_parse_cleanly() -> None:
