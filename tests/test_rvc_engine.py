@@ -1,5 +1,6 @@
 """Tests for Applio / RVC v2 training, FAISS indexing, and chunked inference."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -34,17 +35,17 @@ class FakeApplioBackend:
     ) -> None:
         self.calls.append((subcommand, args))
         if subcommand == "train":
-            model_name = args[args.index("--model_name") + 1]
+            model_name = args[args.index("--model-name") + 1]
             logs_dir = self._applio_dir / "logs" / model_name
             logs_dir.mkdir(parents=True, exist_ok=True)
             (logs_dir / f"{model_name}_150e.pth").write_bytes(b"pth-weights")
         elif subcommand == "index":
-            model_name = args[args.index("--model_name") + 1]
+            model_name = args[args.index("--model-name") + 1]
             logs_dir = self._applio_dir / "logs" / model_name
             logs_dir.mkdir(parents=True, exist_ok=True)
             (logs_dir / f"added_IVF128_Flat_{model_name}.index").write_bytes(b"faiss-index")
         elif subcommand == "infer":
-            out_path = Path(args[args.index("--output_path") + 1])
+            out_path = Path(args[args.index("--output-path") + 1])
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_bytes(b"cloned-wav")
 
@@ -65,6 +66,8 @@ def test_voice_trainer_runs_full_pipeline_and_exports_artifacts(tmp_path: Path) 
     )
 
     assert [cmd for cmd, _ in backend.calls] == ["preprocess", "extract", "train", "index"]
+    extract_args = backend.calls[1][1]
+    assert "--model-name" in extract_args and "--gpu" in extract_args
     assert artifacts.pth_path == model_dir / "crooner.pth"
     assert artifacts.index_path == model_dir / "crooner.index"
     assert artifacts.pth_path.exists()
@@ -90,7 +93,9 @@ def test_voice_converter_converts_and_skips_completed_chunks(tmp_path: Path) -> 
         config=RvcInferenceConfig(pitch=2, index_rate=0.75, protect=0.3),
     )
     assert result == out and out.exists()
-    assert len(backend.calls) == 1
+    infer_args = backend.calls[0][1]
+    assert "--volume-envelope" in infer_args
+    assert "--input-path" in infer_args and "--output-path" in infer_args
 
     # Calling again skips inference when output chunk already exists
     converter.convert_chunk(lead, out, pth_path=pth, index_path=index)
@@ -101,3 +106,24 @@ def test_subprocess_applio_backend_errors_clearly_when_missing(tmp_path: Path) -
     backend = SubprocessApplioBackend(applio_dir=tmp_path / "missing_applio")
     with pytest.raises(RvcEngineError, match="core.py not found"):
         backend.run_core("infer", [])
+
+
+def test_subprocess_applio_backend_detects_soft_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applio_dir = tmp_path / "applio"
+    applio_dir.mkdir()
+    (applio_dir / "core.py").write_text("# stub", encoding="utf-8")
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            args=[],
+            returncode=0,
+            stdout="Preprocessing failed for model demo. Please check the console logs.",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    backend = SubprocessApplioBackend(applio_dir=applio_dir)
+    with pytest.raises(RvcEngineError, match="Preprocessing failed"):
+        backend.run_core("preprocess", ["--model-name", "demo"])

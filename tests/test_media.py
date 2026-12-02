@@ -1,6 +1,7 @@
 """Tests for ffmpeg/ffprobe media splitting, overlapping chunking, mixing, and muxing."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -166,3 +167,62 @@ def test_mux_video_and_audio_stream_copies_video(tmp_path: Path) -> None:
     assert "-c:v" in cmd and cmd[cmd.index("-c:v") + 1] == "copy"
     assert "-shortest" in cmd
     assert "aac" in cmd
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe binaries required for real media smoke test",
+)
+def test_real_ffmpeg_split_chunk_mix_stitch_and_mux(tmp_path: Path) -> None:
+    """Smoke-test real ffmpeg/ffprobe on a generated 5-second synthetic MP4."""
+    src_mp4 = tmp_path / "synthetic.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=firebrick:s=160x120:d=5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=5",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(src_mp4),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    video_only, audio_wav = split_video_and_audio(
+        src_mp4,
+        tmp_path / "video_only.mp4",
+        tmp_path / "audio.wav",
+        sample_rate=44100,
+    )
+    chunks = chunk_audio(
+        audio_wav,
+        tmp_path / "chunks",
+        chunk_duration=2.5,
+        overlap=0.5,
+    )
+    assert len(chunks) == 2
+
+    mixed_chunks: list[Path] = []
+    for window, chunk_path in chunks:
+        mixed_out = tmp_path / "chunks" / f"mixed_{window.index}.wav"
+        mix_stems(chunk_path, chunk_path, mixed_out, backing_gain_db=-3.0)
+        mixed_chunks.append(mixed_out)
+
+    stitched = stitch_audio_chunks(mixed_chunks, tmp_path / "final_audio.wav", overlap=0.5)
+    final_mp4 = mux_video_and_audio(video_only, stitched, tmp_path / "final.mp4")
+
+    final_info = probe_media(final_mp4)
+    assert final_info.has_video and final_info.has_audio
+    assert 4.4 <= final_info.duration_seconds <= 5.5

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ class RvcTrainingConfig(BaseModel):
     f0_method: str = Field(default="rmvpe")
     embedder_model: str = Field(default="contentvec")
     cpu_threads: int = Field(default=4, ge=1, le=64)
+    gpu: str = Field(default="0")
 
 
 class RvcInferenceConfig(BaseModel):
@@ -100,9 +102,16 @@ class SubprocessApplioBackend:
 
         python_exe = self._resolve_python()
         cmd = [str(python_exe), str(core_py), subcommand, *args]
+        env = os.environ.copy()
+        env["APPLIO_ROOT"] = str(self._applio_dir)
+        env["APPLIO_LOGS_DIR"] = str(self._applio_dir / "logs")
+        if sys.platform == "darwin":
+            env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
         proc = subprocess.run(
             cmd,
             cwd=str(self._applio_dir),
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -120,7 +129,17 @@ class SubprocessApplioBackend:
                     if not proc.stderr.endswith("\n"):
                         fh.write("\n")
 
-        if proc.returncode != 0:
+        combined_lower = (proc.stdout or "").lower()
+        soft_failure = any(
+            marker in combined_lower
+            for marker in (
+                "preprocessing failed for model",
+                "feature extraction failed for model",
+                "training failed for model",
+                "index generation failed for model",
+            )
+        )
+        if proc.returncode != 0 or soft_failure:
             tail = (proc.stderr or proc.stdout or "").strip()[-800:]
             raise RvcEngineError(
                 f"Applio `{subcommand}` failed with exit code {proc.returncode}: {tail}"
@@ -187,13 +206,13 @@ class VoiceTrainer:
         self.backend.run_core(
             "preprocess",
             [
-                "--model_name",
+                "--model-name",
                 voice_id,
-                "--dataset_path",
+                "--dataset-path",
                 str(raw_clips_dir),
-                "--sample_rate",
+                "--sample-rate",
                 str(cfg.sample_rate),
-                "--cpu_cores",
+                "--cpu-cores",
                 str(cfg.cpu_threads),
             ],
             log_path=log_path,
@@ -202,15 +221,17 @@ class VoiceTrainer:
         self.backend.run_core(
             "extract",
             [
-                "--model_name",
+                "--model-name",
                 voice_id,
-                "--f0_method",
+                "--f0-method",
                 cfg.f0_method,
-                "--sample_rate",
+                "--sample-rate",
                 str(cfg.sample_rate),
-                "--cpu_cores",
+                "--cpu-cores",
                 str(cfg.cpu_threads),
-                "--embedder_model",
+                "--gpu",
+                cfg.gpu,
+                "--embedder-model",
                 cfg.embedder_model,
             ],
             log_path=log_path,
@@ -219,16 +240,18 @@ class VoiceTrainer:
         self.backend.run_core(
             "train",
             [
-                "--model_name",
+                "--model-name",
                 voice_id,
-                "--save_every_epoch",
+                "--save-every-epoch",
                 str(cfg.save_every_epoch),
-                "--total_epoch",
+                "--total-epoch",
                 str(cfg.epochs),
-                "--batch_size",
+                "--batch-size",
                 str(cfg.batch_size),
-                "--sample_rate",
+                "--sample-rate",
                 str(cfg.sample_rate),
+                "--gpu",
+                cfg.gpu,
             ],
             log_path=log_path,
         )
@@ -236,9 +259,9 @@ class VoiceTrainer:
         self.backend.run_core(
             "index",
             [
-                "--model_name",
+                "--model-name",
                 voice_id,
-                "--index_algorithm",
+                "--index-algorithm",
                 "Auto",
             ],
             log_path=log_path,
@@ -281,25 +304,25 @@ class VoiceConverter:
             [
                 "--pitch",
                 str(cfg.pitch),
-                "--index_rate",
+                "--index-rate",
                 f"{cfg.index_rate:.2f}",
-                "--rms_mix_rate",
+                "--volume-envelope",
                 f"{cfg.rms_mix_rate:.2f}",
                 "--protect",
                 f"{cfg.protect:.2f}",
-                "--f0_method",
+                "--f0-method",
                 cfg.f0_method,
-                "--embedder_model",
+                "--embedder-model",
                 cfg.embedder_model,
-                "--input_path",
+                "--input-path",
                 str(input_wav),
-                "--output_path",
+                "--output-path",
                 str(output_wav),
-                "--pth_path",
+                "--pth-path",
                 str(pth_path),
-                "--index_path",
+                "--index-path",
                 str(index_path),
-                "--export_format",
+                "--export-format",
                 "WAV",
             ],
             log_path=log_path,
