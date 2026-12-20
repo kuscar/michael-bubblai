@@ -127,3 +127,17 @@ def test_subprocess_applio_backend_detects_soft_failure(
     backend = SubprocessApplioBackend(applio_dir=applio_dir)
     with pytest.raises(RvcEngineError, match="Preprocessing failed"):
         backend.run_core("preprocess", ["--model-name", "demo"])
+
+
+def test_subprocess_applio_backend_preserves_venv_python_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base_python = tmp_path / "base_python"
+    base_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    venv_python = tmp_path / ".venvs" / "rvc" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True, exist_ok=True)
+    venv_python.symlink_to(base_python)
+
+    monkeypatch.chdir(tmp_path)
+    backend = SubprocessApplioBackend(applio_dir=tmp_path / "applio")
+    assert backend._resolve_python() == venv_python

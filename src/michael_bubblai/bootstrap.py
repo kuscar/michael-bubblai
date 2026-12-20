@@ -176,12 +176,13 @@ def setup_applio(
         if not rmvpe_path.exists():
             runner(
                 [
-                    str(python_path),
-                    str(applio_dir / "core.py"),
+                    os.path.abspath(python_path),
+                    os.path.abspath(applio_dir / "core.py"),
                     "prerequisites",
                     "--no-exe",
                 ],
                 log_path=log_path,
+                cwd=applio_dir,
             )
 
     return applio_dir, python_path

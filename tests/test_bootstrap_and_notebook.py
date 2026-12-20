@@ -17,9 +17,11 @@ def test_check_runtime_status_and_setup_helpers(tmp_path: Path) -> None:
     assert status.accelerator in {"mps", "cpu"} or status.accelerator.startswith("cuda:")
 
     cmds: list[list[str]] = []
+    kwarg_log: list[dict[str, object]] = []
 
     def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         cmds.append(cmd)
+        kwarg_log.append(dict(kwargs))
         if cmd[:2] == ["git", "clone"]:
             target = Path(cmd[-1])
             target.mkdir(parents=True, exist_ok=True)
@@ -40,7 +42,10 @@ def test_check_runtime_status_and_setup_helpers(tmp_path: Path) -> None:
     assert (cloned_dir / "core.py").exists()
     assert rvc_py == rvc_venv / "bin" / "python"
     assert any("requirements-engine.txt" in arg for cmd in cmds for arg in cmd)
-    assert any("prerequisites" in cmd and "--no-exe" in cmd for cmd in cmds)
+    prereq_idx = next(
+        i for i, cmd in enumerate(cmds) if "prerequisites" in cmd and "--no-exe" in cmd
+    )
+    assert kwarg_log[prereq_idx].get("cwd") == applio_dir
 
 
 def test_notebook_json_and_all_code_cells_parse_cleanly() -> None:
@@ -55,3 +60,12 @@ def test_notebook_json_and_all_code_cells_parse_cleanly() -> None:
     for idx, cell in enumerate(code_cells):
         src = "".join(cell["source"])
         ast.parse(src, filename=f"michael_bubblai.ipynb#cell-{idx}")
+
+
+def test_notebook_cell_0_handles_missing_google_package() -> None:
+    payload = json.loads(Path("michael_bubblai.ipynb").read_text(encoding="utf-8"))
+    code_cells = [c for c in payload["cells"] if c["cell_type"] == "code"]
+    cell_0_src = "".join(code_cells[0]["source"])
+    ns: dict[str, object] = {}
+    exec(compile(cell_0_src, "michael_bubblai.ipynb#cell-0", "exec"), ns)
+    assert ns["IN_COLAB"] is False

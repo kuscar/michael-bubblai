@@ -80,10 +80,10 @@ class SubprocessApplioBackend:
 
     def _resolve_python(self) -> Path:
         if self._python_executable is not None:
-            return self._python_executable
+            return Path(os.path.abspath(self._python_executable))
         isolated_venv = Path(".venvs/rvc/bin/python")
         if isolated_venv.exists():
-            return isolated_venv.resolve()
+            return Path(os.path.abspath(isolated_venv))
         return Path(sys.executable)
 
     def run_core(
