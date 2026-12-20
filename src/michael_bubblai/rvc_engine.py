@@ -105,6 +105,7 @@ class SubprocessApplioBackend:
         env = os.environ.copy()
         env["APPLIO_ROOT"] = str(self._applio_dir)
         env["APPLIO_LOGS_DIR"] = str(self._applio_dir / "logs")
+        env["MPLBACKEND"] = "Agg"
         if sys.platform == "darwin":
             env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 

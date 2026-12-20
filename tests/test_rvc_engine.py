@@ -141,3 +141,25 @@ def test_subprocess_applio_backend_preserves_venv_python_symlink(
     monkeypatch.chdir(tmp_path)
     backend = SubprocessApplioBackend(applio_dir=tmp_path / "applio")
     assert backend._resolve_python() == venv_python
+
+
+def test_subprocess_applio_backend_forces_agg_mplbackend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applio_dir = tmp_path / "applio"
+    applio_dir.mkdir()
+    (applio_dir / "core.py").write_text("# stub", encoding="utf-8")
+    monkeypatch.setenv("MPLBACKEND", "module://matplotlib_inline.backend_inline")
+
+    captured_env: dict[str, str] = {}
+
+    def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env")
+        if isinstance(env, dict):
+            captured_env.update(env)
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    backend = SubprocessApplioBackend(applio_dir=applio_dir)
+    backend.run_core("train", ["--model-name", "demo"])
+    assert captured_env.get("MPLBACKEND") == "Agg"

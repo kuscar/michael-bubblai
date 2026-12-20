@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -49,12 +50,15 @@ def run_media_command(
     cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Execute a media subprocess safely (`shell=False`) and optionally append output to a log."""
+    run_env = os.environ.copy() if env is None else env.copy()
+    if run_env.get("MPLBACKEND", "").startswith("module://matplotlib_inline"):
+        run_env["MPLBACKEND"] = "Agg"
     proc = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
         check=False,
-        env=env,
+        env=run_env,
         cwd=str(cwd) if cwd is not None else None,
     )
     if log_path is not None:
