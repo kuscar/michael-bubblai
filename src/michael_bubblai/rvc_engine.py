@@ -30,6 +30,7 @@ class RvcTrainingConfig(BaseModel):
     embedder_model: str = Field(default="contentvec")
     cpu_threads: int = Field(default=4, ge=1, le=64)
     gpu: str = Field(default="0")
+    cache_data_in_gpu: bool = Field(default=False)
 
 
 class RvcInferenceConfig(BaseModel):
@@ -350,24 +351,23 @@ class VoiceTrainer:
                 f"[3/4] Training RVC v2 model ({cfg.epochs} epochs, batch_size={cfg.batch_size}, "
                 f"sr={cfg.sample_rate})..."
             )
-        self.backend.run_core(
-            "train",
-            [
-                "--model-name",
-                voice_id,
-                "--save-every-epoch",
-                str(cfg.save_every_epoch),
-                "--total-epoch",
-                str(cfg.epochs),
-                "--batch-size",
-                str(cfg.batch_size),
-                "--sample-rate",
-                str(cfg.sample_rate),
-                "--gpu",
-                cfg.gpu,
-            ],
-            log_path=log_path,
-        )
+        train_args = [
+            "--model-name",
+            voice_id,
+            "--save-every-epoch",
+            str(cfg.save_every_epoch),
+            "--total-epoch",
+            str(cfg.epochs),
+            "--batch-size",
+            str(cfg.batch_size),
+            "--sample-rate",
+            str(cfg.sample_rate),
+            "--gpu",
+            cfg.gpu,
+        ]
+        if cfg.cache_data_in_gpu:
+            train_args.append("--cache-data-in-gpu")
+        self.backend.run_core("train", train_args, log_path=log_path)
 
         if progress_callback is not None:
             progress_callback(f"[4/4] Building FAISS retrieval index for {voice_id!r}...")

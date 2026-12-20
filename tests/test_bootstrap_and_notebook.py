@@ -69,3 +69,20 @@ def test_notebook_cell_0_handles_missing_google_package() -> None:
     ns: dict[str, object] = {}
     exec(compile(cell_0_src, "michael_bubblai.ipynb#cell-0", "exec"), ns)
     assert ns["IN_COLAB"] is False
+
+
+def test_detect_best_gpu_index_picks_highest_vram(monkeypatch) -> None:
+    from michael_bubblai.bootstrap import detect_best_gpu_index, detect_gpu_name
+
+    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/nvidia-smi")
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "name" in " ".join(cmd):
+            out = "0, 12282, NVIDIA GeForce RTX 4070\n1, 24564, NVIDIA RTX A5000\n"
+        else:
+            out = "0, 12282\n1, 24564\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert detect_best_gpu_index() == "1"
+    assert detect_gpu_name() == "NVIDIA RTX A5000"

@@ -62,12 +62,16 @@ def test_voice_trainer_runs_full_pipeline_and_exports_artifacts(tmp_path: Path) 
         "crooner",
         raw_dir,
         model_dir,
-        config=RvcTrainingConfig(epochs=50, batch_size=4, sample_rate=40000),
+        config=RvcTrainingConfig(
+            epochs=50, batch_size=4, sample_rate=40000, gpu="1", cache_data_in_gpu=True
+        ),
     )
 
     assert [cmd for cmd, _ in backend.calls] == ["preprocess", "extract", "train", "index"]
     extract_args = backend.calls[1][1]
     assert "--model-name" in extract_args and "--gpu" in extract_args
+    train_args = backend.calls[2][1]
+    assert "--cache-data-in-gpu" in train_args and train_args[train_args.index("--gpu") + 1] == "1"
     assert artifacts.pth_path == model_dir / "crooner.pth"
     assert artifacts.index_path == model_dir / "crooner.index"
     assert artifacts.pth_path.exists()
