@@ -118,6 +118,7 @@ def train_voice_model(
     training_config: RvcTrainingConfig | None = None,
     trainer: VoiceTrainer | None = None,
     applio_dir: Path | None = None,
+    show_progress: bool = False,
 ) -> VoiceProfile:
     """Train an RVC v2 voice model and FAISS index for an existing voice profile."""
     safe_id = sanitize_id(voice_id)
@@ -136,12 +137,18 @@ def train_voice_model(
 
     if trainer is None:
         resolved_applio = applio_dir or (store.paths.cache_root / "applio")
-        trainer = VoiceTrainer(SubprocessApplioBackend(applio_dir=resolved_applio))
+        trainer = VoiceTrainer(
+            SubprocessApplioBackend(
+                applio_dir=resolved_applio,
+                stream_output=show_progress,
+            )
+        )
 
     profile.status = VoiceStatus.TRAINING
     profile.error = None
     store.save_voice(profile)
 
+    progress_cb = (lambda msg: print(msg, flush=True)) if show_progress else None
     try:
         artifacts = trainer.train(
             safe_id,
@@ -149,6 +156,7 @@ def train_voice_model(
             model_dir,
             config=cfg,
             log_path=log_path,
+            progress_callback=progress_cb,
         )
     except Exception as exc:
         profile.status = VoiceStatus.FAILED
@@ -176,6 +184,7 @@ def _load_or_init_job(
     instrumental_gain_db: float,
     backing_gain_db: float,
     index_rate: float,
+    rms_mix_rate: float,
     protect: float,
     isolate_lead_vocals: bool,
 ) -> CoverJobState:
@@ -186,6 +195,7 @@ def _load_or_init_job(
         job.instrumental_gain_db = instrumental_gain_db
         job.backing_gain_db = backing_gain_db
         job.index_rate = index_rate
+        job.rms_mix_rate = rms_mix_rate
         job.protect = protect
         job.isolate_lead_vocals = isolate_lead_vocals
         job.error = None
@@ -200,6 +210,7 @@ def _load_or_init_job(
             instrumental_gain_db=instrumental_gain_db,
             backing_gain_db=backing_gain_db,
             index_rate=index_rate,
+            rms_mix_rate=rms_mix_rate,
             protect=protect,
             isolate_lead_vocals=isolate_lead_vocals,
         )
@@ -225,6 +236,7 @@ def generate_youtube_cover(
     instrumental_gain_db: float = 0.0,
     backing_gain_db: float = 0.0,
     index_rate: float | None = None,
+    rms_mix_rate: float | None = None,
     protect: float | None = None,
     isolate_lead_vocals: bool = True,
     cleanup_intermediate: bool = False,
@@ -263,6 +275,7 @@ def generate_youtube_cover(
         instrumental_gain_db=instrumental_gain_db,
         backing_gain_db=backing_gain_db,
         index_rate=settings.rvc_default_index_rate if index_rate is None else index_rate,
+        rms_mix_rate=settings.rvc_default_rms_mix_rate if rms_mix_rate is None else rms_mix_rate,
         protect=settings.rvc_default_protect if protect is None else protect,
         isolate_lead_vocals=isolate_lead_vocals,
     )
@@ -350,7 +363,7 @@ def generate_youtube_cover(
             pitch=pitch_shift,
             f0_method=settings.rvc_f0_method,
             index_rate=job.index_rate,
-            rms_mix_rate=settings.rvc_default_rms_mix_rate,
+            rms_mix_rate=job.rms_mix_rate,
             protect=job.protect,
             embedder_model=settings.rvc_embedder_model,
         )
@@ -423,6 +436,9 @@ def generate_youtube_cover(
                         Path(chunk.backing_vocals_path)
                         if isolate_lead_vocals and chunk.backing_vocals_path
                         else None
+                    ),
+                    reference_lead_vocals=(
+                        Path(chunk.lead_vocals_path) if chunk.lead_vocals_path else None
                     ),
                     lead_gain_db=lead_gain_db,
                     instrumental_gain_db=instrumental_gain_db,

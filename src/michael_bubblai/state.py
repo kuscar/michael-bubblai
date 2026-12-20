@@ -87,8 +87,9 @@ class CoverJobState(BaseModel):
     vocal_gain_db: float = 0.0
     instrumental_gain_db: float = 0.0
     backing_gain_db: float = 0.0
-    index_rate: float = 0.7
-    protect: float = 0.33
+    index_rate: float = 0.95
+    rms_mix_rate: float = 0.85
+    protect: float = 0.05
     isolate_lead_vocals: bool = True
     source_media_path: str | None = None
     video_only_path: str | None = None

@@ -163,3 +163,33 @@ def test_subprocess_applio_backend_forces_agg_mplbackend(
     backend = SubprocessApplioBackend(applio_dir=applio_dir)
     backend.run_core("train", ["--model-name", "demo"])
     assert captured_env.get("MPLBACKEND") == "Agg"
+
+
+def test_subprocess_applio_backend_streams_epoch_progress(tmp_path: Path) -> None:
+    import sys
+
+    applio_dir = tmp_path / "applio"
+    applio_dir.mkdir()
+    (applio_dir / "core.py").write_text(
+        "import sys\n"
+        "print('Starting training...', flush=True)\n"
+        "sys.stdout.write('epoch=1 | step=1 | 50%|#####     | batch=1/2\\r')\n"
+        "sys.stdout.write('epoch=1 | step=2 | 100%|##########| batch=2/2\\n')\n"
+        "sys.stdout.write('epoch=2 | step=3 | 50%|#####     | batch=1/2\\n')\n",
+        encoding="utf-8",
+    )
+    emitted: list[str] = []
+    log_path = tmp_path / "train.log"
+    backend = SubprocessApplioBackend(
+        applio_dir=applio_dir,
+        python_executable=Path(sys.executable),
+        stream_output=True,
+        progress_interval_seconds=60.0,
+        output_sink=emitted.append,
+    )
+    backend.run_core("train", ["--model-name", "demo"], log_path=log_path)
+
+    assert any("Starting training..." in line for line in emitted)
+    assert any("epoch=1" in line and "100%|" in line for line in emitted)
+    assert any("epoch=2" in line for line in emitted)
+    assert "epoch=2" in log_path.read_text(encoding="utf-8")

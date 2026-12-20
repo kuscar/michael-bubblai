@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
@@ -62,6 +65,38 @@ class ApplioBackend(Protocol):
     ) -> None: ...
 
 
+_EPOCH_RE = re.compile(r"\bepoch=(\d+)\b")
+
+
+def _should_emit_stream_line(
+    line: str,
+    *,
+    last_epoch: str | None,
+    last_progress_ts: float,
+    now: float,
+    interval: float,
+) -> tuple[bool, str | None, float]:
+    """Throttle noisy tqdm progress bars while immediately emitting stage/milestone lines."""
+    stripped = line.strip()
+    if not stripped:
+        return False, last_epoch, last_progress_ts
+
+    is_progress_bar = "%|" in stripped or "it/s" in stripped
+    epoch_match = _EPOCH_RE.search(stripped)
+    if epoch_match is not None:
+        epoch_num = epoch_match.group(1)
+        if epoch_num != last_epoch or "100%|" in stripped or (now - last_progress_ts) >= interval:
+            return True, epoch_num, now
+        return False, last_epoch, last_progress_ts
+
+    if is_progress_bar:
+        if "100%|" in stripped or (now - last_progress_ts) >= interval:
+            return True, last_epoch, now
+        return False, last_epoch, last_progress_ts
+
+    return True, last_epoch, last_progress_ts
+
+
 class SubprocessApplioBackend:
     """Executes Applio's `core.py` safely via subprocess argument lists."""
 
@@ -70,9 +105,15 @@ class SubprocessApplioBackend:
         *,
         applio_dir: Path,
         python_executable: Path | None = None,
+        stream_output: bool = False,
+        progress_interval_seconds: float = 5.0,
+        output_sink: Callable[[str], None] | None = None,
     ) -> None:
         self._applio_dir = applio_dir.expanduser().resolve()
         self._python_executable = python_executable
+        self._stream_output = stream_output
+        self._progress_interval = progress_interval_seconds
+        self._output_sink = output_sink or (lambda text: print(text, flush=True))
 
     @property
     def applio_dir(self) -> Path:
@@ -85,6 +126,56 @@ class SubprocessApplioBackend:
         if isolated_venv.exists():
             return Path(os.path.abspath(isolated_venv))
         return Path(sys.executable)
+
+    def _run_streaming(
+        self,
+        cmd: list[str],
+        *,
+        env: dict[str, str],
+    ) -> tuple[int, str]:
+        env["PYTHONUNBUFFERED"] = "1"
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(self._applio_dir),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+        assert proc.stdout is not None
+        chunks: list[str] = []
+        pending = ""
+        last_epoch: str | None = None
+        last_progress_ts = 0.0
+
+        while True:
+            raw = proc.stdout.read(1024)
+            if not raw:
+                break
+            text = raw.decode("utf-8", errors="replace")
+            chunks.append(text)
+            pending += text
+            while "\n" in pending or "\r" in pending:
+                nl = pending.find("\n")
+                cr = pending.find("\r")
+                sep_idx = min(i for i in (nl, cr) if i != -1)
+                segment = pending[:sep_idx]
+                pending = pending[sep_idx + 1 :]
+                emit, last_epoch, last_progress_ts = _should_emit_stream_line(
+                    segment,
+                    last_epoch=last_epoch,
+                    last_progress_ts=last_progress_ts,
+                    now=time.monotonic(),
+                    interval=self._progress_interval,
+                )
+                if emit:
+                    self._output_sink(segment.strip())
+
+        if pending.strip():
+            self._output_sink(pending.strip())
+
+        returncode = proc.wait()
+        return returncode, "".join(chunks)
 
     def run_core(
         self,
@@ -109,28 +200,37 @@ class SubprocessApplioBackend:
         if sys.platform == "darwin":
             env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
-        proc = subprocess.run(
-            cmd,
-            cwd=str(self._applio_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        if self._stream_output:
+            returncode, combined_out = self._run_streaming(cmd, env=env)
+            stdout_text = combined_out
+            stderr_text = ""
+        else:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self._applio_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            returncode = proc.returncode
+            stdout_text = proc.stdout or ""
+            stderr_text = proc.stderr or ""
+
         if log_path is not None:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with log_path.open("a", encoding="utf-8") as fh:
                 fh.write(f"$ {' '.join(cmd)}\n")
-                if proc.stdout:
-                    fh.write(proc.stdout)
-                    if not proc.stdout.endswith("\n"):
+                if stdout_text:
+                    fh.write(stdout_text)
+                    if not stdout_text.endswith("\n"):
                         fh.write("\n")
-                if proc.stderr:
-                    fh.write(proc.stderr)
-                    if not proc.stderr.endswith("\n"):
+                if stderr_text:
+                    fh.write(stderr_text)
+                    if not stderr_text.endswith("\n"):
                         fh.write("\n")
 
-        combined_lower = (proc.stdout or "").lower()
+        combined_lower = stdout_text.lower()
         soft_failure = any(
             marker in combined_lower
             for marker in (
@@ -140,10 +240,10 @@ class SubprocessApplioBackend:
                 "index generation failed for model",
             )
         )
-        if proc.returncode != 0 or soft_failure:
-            tail = (proc.stderr or proc.stdout or "").strip()[-800:]
+        if returncode != 0 or soft_failure:
+            tail = (stderr_text or stdout_text).strip()[-800:]
             raise RvcEngineError(
-                f"Applio `{subcommand}` failed with exit code {proc.returncode}: {tail}"
+                f"Applio `{subcommand}` failed with exit code {returncode}: {tail}"
             )
 
 
@@ -198,12 +298,15 @@ class VoiceTrainer:
         *,
         config: RvcTrainingConfig | None = None,
         log_path: Path | None = None,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> TrainedModelArtifacts:
         cfg = config or RvcTrainingConfig()
         wav_clips = sorted(raw_clips_dir.glob("*.wav"))
         if not wav_clips:
             raise ValueError(f"No prepared WAV clips found in {raw_clips_dir}.")
 
+        if progress_callback is not None:
+            progress_callback(f"[1/4] Preprocessing {len(wav_clips)} clip(s) for {voice_id!r}...")
         self.backend.run_core(
             "preprocess",
             [
@@ -219,6 +322,10 @@ class VoiceTrainer:
             log_path=log_path,
         )
 
+        if progress_callback is not None:
+            progress_callback(
+                f"[2/4] Extracting pitch ({cfg.f0_method}) & embeddings ({cfg.embedder_model})..."
+            )
         self.backend.run_core(
             "extract",
             [
@@ -238,6 +345,11 @@ class VoiceTrainer:
             log_path=log_path,
         )
 
+        if progress_callback is not None:
+            progress_callback(
+                f"[3/4] Training RVC v2 model ({cfg.epochs} epochs, batch_size={cfg.batch_size}, "
+                f"sr={cfg.sample_rate})..."
+            )
         self.backend.run_core(
             "train",
             [
@@ -257,6 +369,8 @@ class VoiceTrainer:
             log_path=log_path,
         )
 
+        if progress_callback is not None:
+            progress_callback(f"[4/4] Building FAISS retrieval index for {voice_id!r}...")
         self.backend.run_core(
             "index",
             [

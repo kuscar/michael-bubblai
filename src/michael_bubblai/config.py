@@ -150,12 +150,12 @@ class AppSettings(BaseSettings):
     rvc_sample_rate: int = Field(default=40000)
     rvc_f0_method: str = Field(default="rmvpe")
     rvc_embedder_model: str = Field(default="contentvec")
-    rvc_default_epochs: int = Field(default=150, ge=1, le=2000)
+    rvc_default_epochs: int = Field(default=250, ge=1, le=2000)
     rvc_default_batch_size: int = Field(default=8, ge=1, le=64)
     rvc_default_pitch: int = Field(default=0, ge=-24, le=24)
-    rvc_default_index_rate: float = Field(default=0.7, ge=0.0, le=1.0)
-    rvc_default_rms_mix_rate: float = Field(default=0.25, ge=0.0, le=1.0)
-    rvc_default_protect: float = Field(default=0.33, ge=0.0, le=0.5)
+    rvc_default_index_rate: float = Field(default=0.95, ge=0.0, le=1.0)
+    rvc_default_rms_mix_rate: float = Field(default=0.85, ge=0.0, le=1.0)
+    rvc_default_protect: float = Field(default=0.05, ge=0.0, le=0.5)
 
     def get_storage_paths(self) -> StoragePaths:
         root = resolve_storage_root(
