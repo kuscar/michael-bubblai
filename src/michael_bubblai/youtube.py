@@ -94,14 +94,27 @@ class _FileLogger:
         self._write("ERROR", msg)
 
 
+def build_video_format_selector(max_height: int = 1080) -> str:
+    """Build a yt-dlp format selector capped at `max_height`, preferring H.264 MP4 over AV1."""
+    if max_height <= 0:
+        raise ValueError("max_height must be positive.")
+    return (
+        f"bv*[height<={max_height}][vcodec^=avc1][ext=mp4]+ba[ext=m4a]/"
+        f"bv*[height<={max_height}][ext=mp4]+ba[ext=m4a]/"
+        f"bv*[height<={max_height}]+ba/"
+        f"b[height<={max_height}]/b"
+    )
+
+
 def download_youtube_video(
     url: str,
     output_dir: Path,
     *,
+    max_height: int = 1080,
     log_path: Path | None = None,
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> YouTubeDownloadResult:
-    """Download best video+audio as MP4 into `output_dir` using yt-dlp."""
+    """Download best video+audio (capped at `max_height`, H.264 MP4 preferred) using yt-dlp."""
     validated_url = validate_youtube_url(url)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -112,7 +125,7 @@ def download_youtube_video(
 
     ydl_opts: dict[str, Any] = {
         "outtmpl": str(output_dir / "source.%(ext)s"),
-        "format": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
+        "format": build_video_format_selector(max_height),
         "merge_output_format": "mp4",
         "noplaylist": True,
         "quiet": True,

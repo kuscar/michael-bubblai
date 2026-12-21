@@ -187,6 +187,54 @@ def test_mix_stems_auto_matches_reference_vocal_loudness(
     assert "aformat=channel_layouts=stereo" in cmd_str
 
 
+def test_mix_stems_uses_lossless_mono_pan_and_presence_eq(tmp_path: Path) -> None:
+    import array
+    import math
+    import wave
+
+    def _make_wav(path: Path, channels: int, amp: float) -> None:
+        samples = array.array("h")
+        for i in range(4000):
+            v = int(amp * 32767 * math.sin(2.0 * math.pi * 220.0 * i / 16000))
+            for _ in range(channels):
+                samples.append(v)
+        with wave.open(str(path), "wb") as wf:
+            wf.setnchannels(channels)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(samples.tobytes())
+
+    lead = tmp_path / "cloned_lead.wav"
+    ref_lead = tmp_path / "orig_lead.wav"
+    inst = tmp_path / "inst.wav"
+    out = tmp_path / "mixed.wav"
+    _make_wav(lead, channels=1, amp=0.1)
+    _make_wav(ref_lead, channels=2, amp=0.2)
+    _make_wav(inst, channels=2, amp=0.2)
+
+    cmds: list[list[str]] = []
+
+    def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        return _ok_proc()
+
+    mix_stems(
+        lead,
+        inst,
+        out,
+        reference_lead_vocals=ref_lead,
+        lead_gain_db=2.0,
+        vocal_presence_enhance=True,
+        runner=fake_runner,
+    )
+    cmd_str = " ".join(cmds[0])
+    assert "pan=stereo|c0=c0|c1=c0" in cmd_str
+    assert "highpass=f=85" in cmd_str
+    assert "acompressor=" in cmd_str
+    # amp 0.2 vs 0.1 -> ~+6.02 dB active RMS compensation + 2.0 user gain = ~+8.02 dB
+    assert "volume=+8.0" in cmd_str
+
+
 def test_mux_video_and_audio_stream_copies_video(tmp_path: Path) -> None:
     video = tmp_path / "video_only.mp4"
     audio = tmp_path / "final.wav"

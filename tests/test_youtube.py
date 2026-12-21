@@ -79,6 +79,38 @@ def test_download_youtube_video_with_mock_ydl(tmp_path: Path) -> None:
     assert "Downloading" in log_path.read_text(encoding="utf-8")
 
 
+def test_download_youtube_video_caps_resolution_at_1080p_h264(tmp_path: Path) -> None:
+    captured_opts: dict[str, Any] = {}
+    out_dir = tmp_path / "source"
+
+    class CapturingYDL:
+        def __init__(self, opts: dict[str, Any]) -> None:
+            captured_opts.update(opts)
+
+        def __enter__(self) -> "CapturingYDL":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = True) -> dict[str, Any]:
+            (out_dir / "source.mp4").write_bytes(b"mp4")
+            return {"id": "abc", "title": "Song", "duration": 120}
+
+        def prepare_filename(self, info: dict[str, Any]) -> str:
+            return str(out_dir / "source.mp4")
+
+    download_youtube_video(
+        "https://www.youtube.com/watch?v=abc",
+        out_dir,
+        max_height=1080,
+        ydl_factory=CapturingYDL,
+    )
+    fmt = captured_opts["format"]
+    assert "height<=1080" in fmt
+    assert "vcodec^=avc1" in fmt
+
+
 def test_download_youtube_video_raises_when_missing_output(tmp_path: Path) -> None:
     class EmptyYDL:
         def __init__(self, opts: dict[str, Any]) -> None:

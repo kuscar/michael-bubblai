@@ -38,10 +38,13 @@ class RvcInferenceConfig(BaseModel):
 
     pitch: int = Field(default=0, ge=-24, le=24)
     f0_method: str = Field(default="rmvpe")
-    index_rate: float = Field(default=0.7, ge=0.0, le=1.0)
-    rms_mix_rate: float = Field(default=0.25, ge=0.0, le=1.0)
-    protect: float = Field(default=0.33, ge=0.0, le=0.5)
+    index_rate: float = Field(default=0.90, ge=0.0, le=1.0)
+    rms_mix_rate: float = Field(default=0.45, ge=0.0, le=1.0)
+    protect: float = Field(default=0.12, ge=0.0, le=0.5)
     embedder_model: str = Field(default="contentvec")
+    formant_shifting: bool = Field(default=False)
+    formant_qfrency: float = Field(default=1.0, ge=0.0, le=16.0)
+    formant_timbre: float = Field(default=1.0, ge=0.0, le=16.0)
 
 
 class TrainedModelArtifacts(BaseModel):
@@ -414,34 +417,41 @@ class VoiceConverter:
         cfg = config or RvcInferenceConfig()
         output_wav.parent.mkdir(parents=True, exist_ok=True)
 
-        self.backend.run_core(
-            "infer",
-            [
-                "--pitch",
-                str(cfg.pitch),
-                "--index-rate",
-                f"{cfg.index_rate:.2f}",
-                "--volume-envelope",
-                f"{cfg.rms_mix_rate:.2f}",
-                "--protect",
-                f"{cfg.protect:.2f}",
-                "--f0-method",
-                cfg.f0_method,
-                "--embedder-model",
-                cfg.embedder_model,
-                "--input-path",
-                str(input_wav),
-                "--output-path",
-                str(output_wav),
-                "--pth-path",
-                str(pth_path),
-                "--index-path",
-                str(index_path),
-                "--export-format",
-                "WAV",
-            ],
-            log_path=log_path,
-        )
+        infer_args = [
+            "--pitch",
+            str(cfg.pitch),
+            "--index-rate",
+            f"{cfg.index_rate:.2f}",
+            "--volume-envelope",
+            f"{cfg.rms_mix_rate:.2f}",
+            "--protect",
+            f"{cfg.protect:.2f}",
+            "--f0-method",
+            cfg.f0_method,
+            "--embedder-model",
+            cfg.embedder_model,
+            "--input-path",
+            str(input_wav),
+            "--output-path",
+            str(output_wav),
+            "--pth-path",
+            str(pth_path),
+            "--index-path",
+            str(index_path),
+            "--export-format",
+            "WAV",
+        ]
+        if cfg.formant_shifting:
+            infer_args.extend(
+                [
+                    "--formant-shifting",
+                    "--formant-qfrency",
+                    f"{cfg.formant_qfrency:.2f}",
+                    "--formant-timbre",
+                    f"{cfg.formant_timbre:.2f}",
+                ]
+            )
+        self.backend.run_core("infer", infer_args, log_path=log_path)
 
         if not output_wav.exists() or output_wav.stat().st_size == 0:
             raise RvcEngineError(f"RVC inference finished without writing {output_wav}.")

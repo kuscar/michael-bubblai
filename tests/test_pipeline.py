@@ -182,3 +182,79 @@ def test_end_to_end_training_and_resumable_cover_pipeline(tmp_path: Path) -> Non
     assert download_calls == 1
     # 3 chunks * 2 stages = 6 total separation backend calls across both runs (no duplicate work)
     assert sep_backend.calls == 6
+
+
+def test_auto_voice_selection_and_cache_invalidation_on_setting_change(tmp_path: Path) -> None:
+    settings = AppSettings(
+        storage_root=tmp_path, chunk_duration_seconds=300, chunk_overlap_seconds=2
+    )
+    store = StateStore(StoragePaths(tmp_path))
+    runner = _make_fake_runner(duration_seconds=120.0)
+
+    clip1 = tmp_path / "clip.mp3"
+    clip1.write_bytes(b"mp3")
+    prepare_voice_clips(
+        "only_voice",
+        "Only Voice",
+        [clip1],
+        store=store,
+        settings=settings,
+        runner=runner,  # type: ignore[arg-type]
+    )
+    applio = _FlakyApplioBackend(tmp_path / "applio")
+    train_voice_model("only_voice", store=store, settings=settings, trainer=VoiceTrainer(applio))
+
+    sep_backend = _FakeSepBackend()
+    separator = StemSeparator(
+        cache_dir=store.paths.cache_root,
+        backend=sep_backend,
+        runner=runner,  # type: ignore[arg-type]
+    )
+    converter = VoiceConverter(applio)
+
+    def fake_download(
+        url: str, out_dir: Path, *, max_height: int = 1080, log_path: Path | None = None
+    ) -> YouTubeDownloadResult:
+        assert max_height == 1080
+        out_dir.mkdir(parents=True, exist_ok=True)
+        mp4 = out_dir / "source.mp4"
+        mp4.write_bytes(b"mp4")
+        return YouTubeDownloadResult(
+            url=url, video_id="song1", title="Test Song", duration_seconds=120.0, media_path=mp4
+        )
+
+    url = "https://www.youtube.com/watch?v=song1"
+    job1 = generate_youtube_cover(
+        url,
+        "auto",
+        store=store,
+        settings=settings,
+        auto_tune=True,
+        downloader=fake_download,
+        separator=separator,
+        converter=converter,
+        runner=runner,  # type: ignore[arg-type]
+    )
+    assert job1.voice_id == "only_voice"
+    assert job1.auto_tune is True
+    assert job1.auto_tune_summary is not None
+    assert applio.infer_calls == 1
+
+    # Re-running with manual RVC changes invalidates conversion without re-separating
+    job2 = generate_youtube_cover(
+        url,
+        "only_voice",
+        store=store,
+        settings=settings,
+        auto_tune=False,
+        index_rate=0.75,
+        rms_mix_rate=0.30,
+        downloader=fake_download,
+        separator=separator,
+        converter=converter,
+        runner=runner,  # type: ignore[arg-type]
+    )
+    assert job2.auto_tune is False
+    assert job2.index_rate == 0.75
+    assert applio.infer_calls == 2
+    assert sep_backend.calls == 2  # separation cached & reused!

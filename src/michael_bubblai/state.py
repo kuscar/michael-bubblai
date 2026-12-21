@@ -38,6 +38,12 @@ class VoiceProfile(BaseModel):
     model_pth: str | None = None
     model_index: str | None = None
     epochs_trained: int = 0
+    median_f0_hz: float | None = None
+    p10_f0_hz: float | None = None
+    p90_f0_hz: float | None = None
+    active_rms_db: float | None = None
+    low_mid_rel_db: float | None = None
+    presence_rel_db: float | None = None
     error: str | None = None
     created_at: datetime = Field(default_factory=_utc_now)
     updated_at: datetime = Field(default_factory=_utc_now)
@@ -87,9 +93,13 @@ class CoverJobState(BaseModel):
     vocal_gain_db: float = 0.0
     instrumental_gain_db: float = 0.0
     backing_gain_db: float = 0.0
-    index_rate: float = 0.95
-    rms_mix_rate: float = 0.85
-    protect: float = 0.05
+    index_rate: float = 0.90
+    rms_mix_rate: float = 0.45
+    protect: float = 0.12
+    f0_method: str = "rmvpe"
+    auto_tune: bool = True
+    auto_tune_summary: str | None = None
+    vocal_presence_enhance: bool = True
     isolate_lead_vocals: bool = True
     source_media_path: str | None = None
     video_only_path: str | None = None

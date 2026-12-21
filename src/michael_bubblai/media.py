@@ -7,10 +7,18 @@ import os
 import re
 import shutil
 import subprocess
+import wave
 from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import BaseModel
+
+from michael_bubblai.autotune import (
+    AudioMetrics,
+    VocalPresenceEQ,
+    analyze_wav_metrics,
+    compute_vocal_presence_eq,
+)
 
 
 class MediaCommandError(RuntimeError):
@@ -385,6 +393,17 @@ def measure_mean_volume_db(path: Path) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def _is_mono_wav(path: Path) -> bool:
+    """Return True if `path` is a valid mono WAV file."""
+    if not path.exists():
+        return False
+    try:
+        with wave.open(str(path), "rb") as wf:
+            return wf.getnchannels() == 1
+    except (wave.Error, OSError, EOFError):
+        return False
+
+
 def mix_stems(
     lead_vocals: Path,
     instrumental: Path,
@@ -395,24 +414,59 @@ def mix_stems(
     lead_gain_db: float = 0.0,
     instrumental_gain_db: float = 0.0,
     backing_gain_db: float = 0.0,
+    vocal_presence_enhance: bool = False,
+    vocal_presence_eq: VocalPresenceEQ | None = None,
     sample_rate: int = 44100,
     log_path: Path | None = None,
     runner: CommandRunner = run_media_command,
 ) -> Path:
     """Mix cloned lead vocals, optional backing vocals, and instrumental without clipping.
 
-    When `reference_lead_vocals` is provided, automatically compensates for mean loudness
+    When `reference_lead_vocals` is provided, automatically compensates for active vocal loudness
     differences between the original and converted lead stems before applying `lead_gain_db`.
+    Mono WAV inputs are duplicated cleanly (`pan=stereo|c0=c0|c1=c0`) to avoid FFmpeg's -3 dB
+    mono-to-stereo pan attenuation. When `vocal_presence_enhance` is enabled, applies a dynamic
+    presence EQ + gentle vocal compression chain so the user's voice cuts through dense mixes.
     """
     output_wav.parent.mkdir(parents=True, exist_ok=True)
 
+    need_spectrum = vocal_presence_enhance and vocal_presence_eq is None
+    lead_metrics: AudioMetrics | None = analyze_wav_metrics(
+        lead_vocals, measure_pitch=False, measure_spectrum=need_spectrum
+    )
+    ref_metrics: AudioMetrics | None = (
+        analyze_wav_metrics(
+            reference_lead_vocals, measure_pitch=False, measure_spectrum=need_spectrum
+        )
+        if reference_lead_vocals is not None
+        else None
+    )
+
     effective_lead_gain_db = lead_gain_db
     if reference_lead_vocals is not None:
-        ref_db = measure_mean_volume_db(reference_lead_vocals)
-        lead_db = measure_mean_volume_db(lead_vocals)
-        if ref_db is not None and lead_db is not None and ref_db > -70.0 and lead_db > -70.0:
-            auto_gain = max(-12.0, min(15.0, ref_db - lead_db))
+        if (
+            ref_metrics is not None
+            and lead_metrics is not None
+            and ref_metrics.active_rms_db > -70.0
+            and lead_metrics.active_rms_db > -70.0
+        ):
+            auto_gain = max(
+                -12.0, min(15.0, ref_metrics.active_rms_db - lead_metrics.active_rms_db)
+            )
             effective_lead_gain_db += auto_gain
+        else:
+            ref_db = measure_mean_volume_db(reference_lead_vocals)
+            lead_db = measure_mean_volume_db(lead_vocals)
+            if ref_db is not None and lead_db is not None and ref_db > -70.0 and lead_db > -70.0:
+                auto_gain = max(-12.0, min(15.0, ref_db - lead_db))
+                effective_lead_gain_db += auto_gain
+
+    resolved_eq = vocal_presence_eq
+    if resolved_eq is None and vocal_presence_enhance:
+        inst_metrics = analyze_wav_metrics(
+            instrumental, measure_pitch=False, measure_spectrum=False
+        )
+        resolved_eq = compute_vocal_presence_eq(lead_metrics, ref_metrics, inst_metrics)
 
     inputs: list[tuple[Path, float]] = [
         (lead_vocals, effective_lead_gain_db),
@@ -428,10 +482,16 @@ def mix_stems(
     for idx, (stem_path, gain_db) in enumerate(inputs):
         cmd.extend(["-i", str(stem_path)])
         label = f"s{idx}"
-        filter_parts.append(
-            f"[{idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,"
-            f"volume={gain_db:+.2f}dB[{label}]"
+        stereo_filter = (
+            "pan=stereo|c0=c0|c1=c0"
+            if _is_mono_wav(stem_path)
+            else "aformat=channel_layouts=stereo"
         )
+        chain = [f"aresample={sample_rate}", stereo_filter]
+        if idx == 0 and resolved_eq is not None:
+            chain.extend(resolved_eq.to_ffmpeg_filters())
+        chain.append(f"volume={gain_db:+.2f}dB")
+        filter_parts.append(f"[{idx}:a]{','.join(chain)}[{label}]")
         mix_labels.append(f"[{label}]")
 
     filter_parts.append(

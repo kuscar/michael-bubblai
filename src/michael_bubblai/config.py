@@ -136,6 +136,9 @@ class AppSettings(BaseSettings):
     local_data_dir: Path = Field(default=Path("data"))
     colab_drive_dir: Path = Field(default=Path("/content/drive/MyDrive/michael-bubblai"))
 
+    # Video download defaults (cap at 1080p H.264 for universal playback & speed)
+    max_video_height: int = Field(default=1080, ge=360, le=2160)
+
     # Audio & chunking defaults (sized for 1-hour compilations on 15GB T4 GPUs)
     target_audio_sample_rate: int = Field(default=44100, ge=16000, le=96000)
     chunk_duration_seconds: int = Field(default=300, ge=30, le=1800)
@@ -153,9 +156,11 @@ class AppSettings(BaseSettings):
     rvc_default_epochs: int = Field(default=250, ge=1, le=2000)
     rvc_default_batch_size: int = Field(default=8, ge=1, le=64)
     rvc_default_pitch: int = Field(default=0, ge=-24, le=24)
-    rvc_default_index_rate: float = Field(default=0.95, ge=0.0, le=1.0)
-    rvc_default_rms_mix_rate: float = Field(default=0.85, ge=0.0, le=1.0)
-    rvc_default_protect: float = Field(default=0.05, ge=0.0, le=0.5)
+    rvc_default_index_rate: float = Field(default=0.90, ge=0.0, le=1.0)
+    rvc_default_rms_mix_rate: float = Field(default=0.45, ge=0.0, le=1.0)
+    rvc_default_protect: float = Field(default=0.12, ge=0.0, le=0.5)
+    auto_tune_enabled: bool = Field(default=True)
+    vocal_presence_enhance: bool = Field(default=True)
 
     def get_storage_paths(self) -> StoragePaths:
         root = resolve_storage_root(
