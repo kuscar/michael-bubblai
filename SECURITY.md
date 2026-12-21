@@ -2,12 +2,7 @@
 
 ## Reporting a Vulnerability
 
-If you find a security issue (for example, command injection in media/yt-dlp wrappers, path traversal in storage handling, or unsafe deserialization), please do not open a public issue with exploit details.
-
-Instead, report it privately using GitHub Security Advisories:
-- Go to the repository's **Security** tab and click **Report a vulnerability**.
-
-Include steps to reproduce, affected files/versions, and any suggested fix. You should get a response within a few days.
+This project is not actively maintained or regularly updated. If you find a security issue, feel free to open a pull request with a fix (or open an issue describing the problem).
 
 ## Scope & Safe Usage
 
