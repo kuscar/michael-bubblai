@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -46,9 +48,20 @@ def run_media_command(
     *,
     log_path: Path | None = None,
     env: dict[str, str] | None = None,
+    cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Execute a media subprocess safely (`shell=False`) and optionally append output to a log."""
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
+    run_env = os.environ.copy() if env is None else env.copy()
+    if run_env.get("MPLBACKEND", "").startswith("module://matplotlib_inline"):
+        run_env["MPLBACKEND"] = "Agg"
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=run_env,
+        cwd=str(cwd) if cwd is not None else None,
+    )
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as fh:
@@ -353,12 +366,32 @@ def stitch_audio_chunks(
     return output_wav
 
 
+_MEAN_VOLUME_RE = re.compile(r"mean_volume:\s*([-+]?\d+(?:\.\d+)?)\s*dB")
+
+
+def measure_mean_volume_db(path: Path) -> float | None:
+    """Measure mean audio volume in dB via `ffmpeg -af volumedetect`, or None if unavailable."""
+    if not path.exists() or shutil.which("ffmpeg") is None:
+        return None
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    match = _MEAN_VOLUME_RE.search(proc.stderr or "")
+    return float(match.group(1)) if match else None
+
+
 def mix_stems(
     lead_vocals: Path,
     instrumental: Path,
     output_wav: Path,
     *,
     backing_vocals: Path | None = None,
+    reference_lead_vocals: Path | None = None,
     lead_gain_db: float = 0.0,
     instrumental_gain_db: float = 0.0,
     backing_gain_db: float = 0.0,
@@ -366,11 +399,23 @@ def mix_stems(
     log_path: Path | None = None,
     runner: CommandRunner = run_media_command,
 ) -> Path:
-    """Mix cloned lead vocals, optional backing vocals, and instrumental without clipping."""
+    """Mix cloned lead vocals, optional backing vocals, and instrumental without clipping.
+
+    When `reference_lead_vocals` is provided, automatically compensates for mean loudness
+    differences between the original and converted lead stems before applying `lead_gain_db`.
+    """
     output_wav.parent.mkdir(parents=True, exist_ok=True)
 
+    effective_lead_gain_db = lead_gain_db
+    if reference_lead_vocals is not None:
+        ref_db = measure_mean_volume_db(reference_lead_vocals)
+        lead_db = measure_mean_volume_db(lead_vocals)
+        if ref_db is not None and lead_db is not None and ref_db > -70.0 and lead_db > -70.0:
+            auto_gain = max(-12.0, min(15.0, ref_db - lead_db))
+            effective_lead_gain_db += auto_gain
+
     inputs: list[tuple[Path, float]] = [
-        (lead_vocals, lead_gain_db),
+        (lead_vocals, effective_lead_gain_db),
         (instrumental, instrumental_gain_db),
     ]
     if backing_vocals is not None:
@@ -383,7 +428,10 @@ def mix_stems(
     for idx, (stem_path, gain_db) in enumerate(inputs):
         cmd.extend(["-i", str(stem_path)])
         label = f"s{idx}"
-        filter_parts.append(f"[{idx}:a]aresample={sample_rate},volume={gain_db:+.2f}dB[{label}]")
+        filter_parts.append(
+            f"[{idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,"
+            f"volume={gain_db:+.2f}dB[{label}]"
+        )
         mix_labels.append(f"[{label}]")
 
     filter_parts.append(

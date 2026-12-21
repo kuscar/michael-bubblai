@@ -52,19 +52,59 @@ class RuntimeStatus(BaseModel):
 
 
 def detect_gpu_name() -> str | None:
-    """Return the primary NVIDIA GPU name if `nvidia-smi` succeeds, else None."""
+    """Return the primary (highest-VRAM) NVIDIA GPU name if `nvidia-smi` succeeds, else None."""
     if shutil.which("nvidia-smi") is None:
         return None
     proc = subprocess.run(
-        ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+        ["nvidia-smi", "--query-gpu=index,memory.total,name", "--format=csv,noheader,nounits"],
         capture_output=True,
         text=True,
         check=False,
     )
     if proc.returncode != 0:
         return None
-    lines = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-    return lines[0] if lines else None
+    best_mem = -1
+    best_name: str | None = None
+    for line in proc.stdout.splitlines():
+        parts = [p.strip() for p in line.split(",", maxsplit=2)]
+        if len(parts) != 3:
+            continue
+        try:
+            mem_mib = int(float(parts[1]))
+        except ValueError:
+            mem_mib = 0
+        if mem_mib > best_mem:
+            best_mem = mem_mib
+            best_name = parts[2]
+    return best_name
+
+
+def detect_best_gpu_index() -> str:
+    """Return the CUDA index (as a string) of the highest-VRAM NVIDIA GPU, defaulting to `'0'`."""
+    if shutil.which("nvidia-smi") is None:
+        return "0"
+    proc = subprocess.run(
+        ["nvidia-smi", "--query-gpu=index,memory.total", "--format=csv,noheader,nounits"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return "0"
+    best_idx = "0"
+    best_mem = -1
+    for line in proc.stdout.splitlines():
+        parts = [p.strip() for p in line.split(",", maxsplit=1)]
+        if len(parts) != 2:
+            continue
+        try:
+            mem_mib = int(float(parts[1]))
+        except ValueError:
+            continue
+        if mem_mib > best_mem:
+            best_mem = mem_mib
+            best_idx = parts[0]
+    return best_idx
 
 
 def detect_accelerator(gpu_name: str | None = None) -> str:
@@ -176,12 +216,13 @@ def setup_applio(
         if not rmvpe_path.exists():
             runner(
                 [
-                    str(python_path),
-                    str(applio_dir / "core.py"),
+                    os.path.abspath(python_path),
+                    os.path.abspath(applio_dir / "core.py"),
                     "prerequisites",
                     "--no-exe",
                 ],
                 log_path=log_path,
+                cwd=applio_dir,
             )
 
     return applio_dir, python_path

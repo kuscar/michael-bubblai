@@ -149,6 +149,44 @@ def test_mix_stems_includes_backing_vocals_and_limiter(tmp_path: Path) -> None:
     assert "alimiter=limit=0.98" in cmd_str
 
 
+def test_mix_stems_auto_matches_reference_vocal_loudness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lead = tmp_path / "cloned_lead.wav"
+    ref_lead = tmp_path / "orig_lead.wav"
+    inst = tmp_path / "inst.wav"
+    out = tmp_path / "mixed.wav"
+    for p in (lead, ref_lead, inst):
+        p.write_bytes(b"wav")
+
+    volumes = {ref_lead: -18.5, lead: -27.0}
+    monkeypatch.setattr(
+        "michael_bubblai.media.measure_mean_volume_db",
+        lambda path: volumes.get(path),
+    )
+
+    cmds: list[list[str]] = []
+
+    def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        return _ok_proc()
+
+    mix_stems(
+        lead,
+        inst,
+        out,
+        reference_lead_vocals=ref_lead,
+        lead_gain_db=2.0,
+        instrumental_gain_db=-1.5,
+        runner=fake_runner,
+    )
+    cmd_str = " ".join(cmds[0])
+    # -18.5 - (-27.0) = +8.5 auto gain + 2.0 user trim = +10.50 dB
+    assert "volume=+10.50dB[s0]" in cmd_str
+    assert "volume=-1.50dB[s1]" in cmd_str
+    assert "aformat=channel_layouts=stereo" in cmd_str
+
+
 def test_mux_video_and_audio_stream_copies_video(tmp_path: Path) -> None:
     video = tmp_path / "video_only.mp4"
     audio = tmp_path / "final.wav"
