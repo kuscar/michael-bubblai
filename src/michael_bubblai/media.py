@@ -148,6 +148,39 @@ def prepare_voice_clip(
     return info.duration_seconds
 
 
+def prepare_face_photo(
+    src: Path,
+    dest_png: Path,
+    *,
+    max_dimension: int = 1920,
+    log_path: Path | None = None,
+    runner: CommandRunner = run_media_command,
+) -> Path:
+    """Validate an uploaded face photo via ffprobe and normalize it to a clean RGB PNG."""
+    info = probe_media(src, runner=runner)
+    if not info.has_video:
+        raise ValueError(f"File {src.name} is not a valid image.")
+
+    dest_png.parent.mkdir(parents=True, exist_ok=True)
+    scale_filter = (
+        f"scale='min({max_dimension},iw)':'min({max_dimension},ih)'"
+        ":force_original_aspect_ratio=decrease"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(src),
+        "-vf",
+        scale_filter,
+        "-frames:v",
+        "1",
+        str(dest_png),
+    ]
+    runner(cmd, log_path=log_path)
+    return dest_png
+
+
 def split_video_and_audio(
     source_media: Path,
     video_only_out: Path,

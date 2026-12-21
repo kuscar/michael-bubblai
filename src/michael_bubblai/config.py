@@ -82,6 +82,10 @@ class StoragePaths:
         return resolve_within_root(self.root, "voices")
 
     @property
+    def faces_root(self) -> Path:
+        return resolve_within_root(self.root, "faces")
+
+    @property
     def jobs_root(self) -> Path:
         return resolve_within_root(self.root, "jobs")
 
@@ -91,6 +95,7 @@ class StoragePaths:
 
     def ensure_base_dirs(self) -> None:
         self.voices_root.mkdir(parents=True, exist_ok=True)
+        self.faces_root.mkdir(parents=True, exist_ok=True)
         self.jobs_root.mkdir(parents=True, exist_ok=True)
         self.cache_root.mkdir(parents=True, exist_ok=True)
 
@@ -107,6 +112,16 @@ class StoragePaths:
     def voice_profile_path(self, voice_id: str) -> Path:
         return resolve_within_root(self.voice_dir(voice_id), "profile.json")
 
+    def face_dir(self, face_id: str) -> Path:
+        safe_id = sanitize_id(face_id)
+        return resolve_within_root(self.faces_root, safe_id)
+
+    def face_raw_dir(self, face_id: str) -> Path:
+        return resolve_within_root(self.face_dir(face_id), "raw")
+
+    def face_profile_path(self, face_id: str) -> Path:
+        return resolve_within_root(self.face_dir(face_id), "profile.json")
+
     def job_dir(self, job_id: str) -> Path:
         safe_id = sanitize_id(job_id)
         return resolve_within_root(self.jobs_root, safe_id)
@@ -116,6 +131,9 @@ class StoragePaths:
 
     def job_chunks_dir(self, job_id: str) -> Path:
         return resolve_within_root(self.job_dir(job_id), "chunks")
+
+    def job_face_dir(self, job_id: str) -> Path:
+        return resolve_within_root(self.job_dir(job_id), "face")
 
     def job_output_dir(self, job_id: str) -> Path:
         return resolve_within_root(self.job_dir(job_id), "output")
@@ -156,6 +174,21 @@ class AppSettings(BaseSettings):
     rvc_default_index_rate: float = Field(default=0.95, ge=0.0, le=1.0)
     rvc_default_rms_mix_rate: float = Field(default=0.85, ge=0.0, le=1.0)
     rvc_default_protect: float = Field(default=0.05, ge=0.0, le=0.5)
+
+    # FaceFusion face-swapping defaults (high quality + fast GPU execution)
+    face_swapper_model: str = Field(default="hyperswap_1a_256")
+    face_swapper_pixel_boost: str = Field(default="512x512")
+    face_swapper_weight: float = Field(default=0.5, ge=0.0, le=1.0)
+    face_enhancer_enabled: bool = Field(default=True)
+    face_enhancer_model: str = Field(default="gfpgan_1.4")
+    face_enhancer_blend: int = Field(default=80, ge=0, le=100)
+    face_selector_mode: str = Field(default="many")
+    face_occluder_model: str = Field(default="xseg_2")
+    face_mask_types: list[str] = Field(default_factory=lambda: ["box", "occlusion"])
+    face_execution_thread_count: int = Field(default=16, ge=1, le=32)
+    face_video_memory_strategy: str = Field(default="tolerant")
+    face_output_video_preset: str = Field(default="fast")
+    face_output_video_quality: int = Field(default=85, ge=0, le=100)
 
     def get_storage_paths(self) -> StoragePaths:
         root = resolve_storage_root(
