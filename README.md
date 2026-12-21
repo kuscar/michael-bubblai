@@ -2,9 +2,9 @@
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/kuscar/michael-bubblai/blob/main/michael_bubblai.ipynb)
 
-Clone your own voice and sing over any YouTube song (or a 1-hour Christmas fireplace video) while keeping the original video, instruments, backing vocals, and fireplace sounds intact.
+Clone your own voice and sing over any YouTube song (for example, a 1-hour Christmas fireplace video) while keeping the original video, instruments, backing vocals, and fireplace sounds intact.
 
-*Disclaimer: This is an independent student project and is not affiliated with, endorsed by, or connected to Michael Bublé in any way. The name is just a pun.*
+*Disclaimer: This is an independent project and is not affiliated with, endorsed by, or connected to Michael Bublé in any way. The name is just a pun.*
 
 ## What it does
 
@@ -72,3 +72,7 @@ uv run pytest
 Uses [Applio / RVC v2](https://github.com/IAHispano/Applio), [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org/), and [uv](https://docs.astral.sh/uv/).
 
 Only train on your own voice (or with explicit permission), and keep covers for personal, non-commercial use.
+
+## License
+
+[MIT](LICENSE)
