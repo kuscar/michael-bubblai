@@ -8,6 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
+import urllib.request
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -131,6 +134,59 @@ def detect_cuda_major_version() -> int | None:
         return None
     match = _CUDA_VERSION_RE.search(proc.stdout or "")
     return int(match.group(1)) if match else None
+
+
+_FFMPEG_VERSION_RE = re.compile(r"ffmpeg version\s+(?:n)?(\d+)\.")
+_MODERN_FFMPEG_LINUX_URL = (
+    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/"
+    "ffmpeg-master-latest-linux64-gpl.tar.xz"
+)
+
+
+def detect_ffmpeg_major_version(ffmpeg_bin: str = "ffmpeg") -> int | None:
+    """Return the major FFmpeg version number (e.g. 4, 7, 8), or None if unavailable."""
+    exe = shutil.which(ffmpeg_bin)
+    if exe is None:
+        return None
+    proc = subprocess.run([exe, "-version"], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return None
+    first_line = (proc.stdout or "").splitlines()[:1]
+    if not first_line:
+        return None
+    match = _FFMPEG_VERSION_RE.search(first_line[0])
+    return int(match.group(1)) if match else None
+
+
+def ensure_modern_ffmpeg(bin_dir: Path, *, min_major: int = 6) -> Path | None:
+    """Ensure a modern `ffmpeg`/`ffprobe` (>= `min_major`) is available for FaceFusion."""
+    venv_ffmpeg = bin_dir / "ffmpeg"
+    venv_ffprobe = bin_dir / "ffprobe"
+    if venv_ffmpeg.exists() and venv_ffprobe.exists():
+        return venv_ffmpeg
+
+    sys_major = detect_ffmpeg_major_version()
+    if sys_major is not None and sys_major >= min_major:
+        return None
+
+    if platform.system() != "Linux" or platform.machine().lower() not in {"x86_64", "amd64"}:
+        return None
+
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive_path = Path(tmp) / "ffmpeg.tar.xz"
+        urllib.request.urlretrieve(_MODERN_FFMPEG_LINUX_URL, archive_path)
+        with tarfile.open(archive_path, mode="r:xz") as tar:
+            for member in tar.getmembers():
+                base = Path(member.name).name
+                if member.isfile() and base in {"ffmpeg", "ffprobe"}:
+                    src = tar.extractfile(member)
+                    if src is None:
+                        continue
+                    dest = bin_dir / base
+                    dest.write_bytes(src.read())
+                    dest.chmod(0o755)
+    return venv_ffmpeg if venv_ffmpeg.exists() else None
 
 
 def has_nvenc_encoder() -> bool:
@@ -297,6 +353,7 @@ def _parse_facefusion_requirements(req_file: Path, *, use_gpu: bool, cuda_major:
                     "nvidia-cudnn-cu13",
                     "nvidia-cublas",
                     "nvidia-cufft",
+                    "nvidia-curand",
                 ]
             )
         else:
@@ -307,6 +364,7 @@ def _parse_facefusion_requirements(req_file: Path, *, use_gpu: bool, cuda_major:
                     "nvidia-cudnn-cu12",
                     "nvidia-cublas-cu12",
                     "nvidia-cufft-cu12",
+                    "nvidia-curand-cu12",
                 ]
             )
     else:
@@ -356,5 +414,8 @@ def setup_facefusion(
         )
         if venv_dir.exists():
             installed_marker.write_text("ok\n", encoding="utf-8")
+
+    if venv_dir.exists() and (venv_dir / "bin").exists():
+        ensure_modern_ffmpeg(venv_dir / "bin")
 
     return facefusion_dir, python_path

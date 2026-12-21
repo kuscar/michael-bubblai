@@ -172,6 +172,9 @@ class SubprocessFaceFusionBackend:
         env = os.environ.copy()
         env["MPLBACKEND"] = "Agg"
         env["PYTHONUNBUFFERED"] = "1"
+        venv_bin = str(python_exe.parent)
+        existing_path = env.get("PATH", "")
+        env["PATH"] = f"{venv_bin}:{existing_path}" if existing_path else venv_bin
         nvidia_libs = _collect_nvidia_lib_dirs(python_exe)
         if nvidia_libs:
             existing = env.get("LD_LIBRARY_PATH", "")
