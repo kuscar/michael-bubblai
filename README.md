@@ -1,81 +1,67 @@
 # michael-bubblai
 
-**Clone your own singing voice and turn any YouTube song — or 1-hour cozy Christmas fireplace compilation — into a full video cover sung by you.**
+Put your own singing voice into any YouTube song — or a full 1-hour Christmas fireplace compilation — without losing the original video, band, backing vocals, or fireplace crackling.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/kuscar/michael-bubblai/blob/main/michael_bubblai.ipynb)
 ![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)
-![Managed by uv](https://img.shields.io/badge/managed%20by-uv-purple.svg)
+![uv](https://img.shields.io/badge/uv-managed-purple.svg)
+
+> **Disclaimer:** This project is an independent open-source side project and is **not affiliated with, endorsed by, or connected to Michael Bublé** (or his label/management) in any way. The name is just a pun.
 
 ---
 
-## What It Is
+## Why this exists
 
-**michael-bubblai** is a `uv`-managed Python library wrapped in a single interactive Jupyter Notebook ([`michael_bubblai.ipynb`](michael_bubblai.ipynb)) that runs both **locally** and in **Google Colab** — no web server, frontend build chain, or Docker required.
+I wanted a cozy 1-hour Christmas fireplace playlist on YouTube, except sung in my own voice. Everything lives in one Jupyter notebook ([`michael_bubblai.ipynb`](michael_bubblai.ipynb)) backed by a small `uv`-managed Python package — no web app, no Docker, no frontend build.
 
-Provide clean recordings of your voice (no lyrics or transcripts needed) and paste a YouTube URL. It trains a reusable **RVC v2 (Applio)** singing voice model and produces a ready-to-play `.mp4` video where:
+Give it some recordings of your voice (you don't need lyrics or transcripts) and a YouTube link. It trains an **RVC v2 (Applio)** model of your voice and spits out a normal `.mp4` video:
 
-- **Only the lead singer's voice** is replaced with your cloned singing voice (preserving the original lyrics, melody, and timing).
-- **Instrumentals, backing harmonies, choirs, and ambient sounds** (such as cozy fireplace crackling) remain untouched.
-- **The original YouTube video stream** is preserved losslessly (`-c:v copy`).
-- **Long-form (~1-hour) videos are resumable:** audio is processed in overlapping 5-minute chunks with on-disk checkpoints (`job.json`), so interrupted runs resume cleanly from the last completed chunk.
+- **Only the lead singer** gets swapped for your voice (the melody, lyrics, and timing stay intact).
+- **Instrumentals, backing harmonies, choirs, and ambient noise** (like fireplace crackling) stay untouched.
+- **Original video stream** is copied as-is (`-c:v copy`).
+- **Long videos don't lose progress:** audio is split into overlapping 5-minute chunks and checkpointed to disk (`job.json`), so if Colab disconnects or you stop halfway through an hour-long video, re-running picks up right where it left off.
 
 ---
 
-## How It Works
+## How it works under the hood
 
 ```mermaid
 flowchart LR
-    YT["YouTube URL"] --> DL["yt-dlp Download"]
-    DL --> SPLIT["ffmpeg Split"]
+    YT["YouTube URL"] --> DL["yt-dlp"]
+    DL --> SPLIT["ffmpeg split"]
     SPLIT -->|"-c:v copy"| VID["video_only.mp4"]
-    SPLIT --> CHUNK["5-min Overlapping Chunks"]
-    CHUNK --> S1["Stage 1: BS-RoFormer<br/>Vocals vs. Instrumental"]
-    S1 --> INST["instrumental.wav"]
-    S1 --> S2["Stage 2: Karaoke Model<br/>Lead vs. Backing"]
-    S2 --> BACK["backing_vocals.wav"]
-    S2 --> RVC["RVC v2 (Applio)<br/>Convert Lead Only"]
-    RVC --> MIX["Auto Loudness Match + Mix<br/>with Clipping Protection"]
+    SPLIT --> CHUNK["5-min chunks"]
+    CHUNK --> S1["BS-RoFormer<br/>vocals vs. band"]
+    S1 --> INST["instrumental"]
+    S1 --> S2["Karaoke model<br/>lead vs. backing"]
+    S2 --> BACK["backing vocals"]
+    S2 --> RVC["RVC v2 (Applio)<br/>lead only"]
+    RVC --> MIX["Loudness match + mix"]
     BACK --> MIX
     INST --> MIX
-    MIX --> STITCH["Crossfade Stitch"]
-    STITCH --> MUX["ffmpeg Remux"]
+    MIX --> STITCH["Crossfade stitch"]
+    STITCH --> MUX["ffmpeg remux"]
     VID --> MUX
     MUX --> OUT["final.mp4"]
 ```
 
-1. **Train Once (`Steps 1–2`):** Your voice clips (`.wav`, `.mp3`, `.flac`, `.m4a`, `.ogg`) are normalized, analyzed with **RMVPE** (pitch) and **ContentVec** (acoustic features), fine-tuned into an **RVC v2** model (`.pth`), and indexed with **FAISS** (`.index`).
-2. **Reuse on Any Song (`Steps 3–4`):** Two-stage separation (`audio-separator`) isolates the lead singer from both the instruments and backing harmonies, converts only the lead vocal into your voice, auto-matches loudness against the original vocal, mixes everything cleanly with a limiter, stitches chunks with triangular crossfades, and remuxes onto the original video.
+1. **Train once (`Steps 1–2`):** Normalizes your clips, extracts pitch (`rmvpe`) and features (`contentvec`), trains an RVC v2 `.pth` model, and builds a FAISS `.index`.
+2. **Reuse on any link (`Steps 3–4`):** Two-stage separation (`audio-separator`) pulls out the lead vocal from both the band and the backing singers, converts just that lead track into your voice, matches the vocal volume back to the original singer, mixes everything with a limiter, stitches the chunks back together, and remuxes onto the original video.
 
 ---
 
-## Hardware & Runtime Expectations
+## Getting started
 
-| Environment | Support | Typical Training (250 epochs, ~20–30 min audio) | Cover Generation (3-min song / 1-hour video) |
-| --- | --- | --- | --- |
-| **Google Colab (T4 / L4 / A100)** | Recommended | ~20–45 min | ~2 min / ~35–45 min (resumable with Drive) |
-| **Local NVIDIA CUDA GPU (8–24 GB)** | Recommended | ~15–40 min (auto-picks highest-VRAM GPU) | ~1–2 min / ~25–40 min |
-| **Apple Silicon (MPS) / CPU** | Supported | Slower; lower `EPOCHS`/`BATCH_SIZE` | Works cleanly with automatic HTDemucs fallback |
+### Option 1: Google Colab (easiest if you don't have a local GPU)
 
----
+1. Click **Open In Colab** above.
+2. Turn on a GPU: **Runtime → Change runtime type → T4 GPU** (or L4 / A100).
+3. Run the cells from top to bottom (`0.1` → `4.1`).
+   - Keep `USE_GOOGLE_DRIVE = True` so your trained model and chunk checkpoints save to `/content/drive/MyDrive/michael-bubblai/`. If Drive isn't mounted, it falls back to local `data/`.
 
-## Quickstart
+### Option 2: Run locally with `uv`
 
-### Option 1: Google Colab (Easiest — No Local Setup)
-
-1. Click the **Open In Colab** badge at the top of this page.
-2. Select a GPU runtime: **Runtime → Change runtime type → T4 GPU** (or L4 / A100).
-3. Run the cells top-to-bottom (`0.1` → `4.1`).
-   - Keep `USE_GOOGLE_DRIVE = True` so your trained voice models, chunk checkpoints, and finished `.mp4` videos persist in `/content/drive/MyDrive/michael-bubblai/` (automatically falls back to local `data/` if Drive isn't mounted).
-
-### Option 2: Local Setup with `uv` (Linux / macOS / Windows WSL2)
-
-#### Prerequisites
-- [`uv`](https://docs.astral.sh/uv/)
-- `ffmpeg` and `ffprobe` on your `PATH`:
-  - Ubuntu / WSL2: `sudo apt update && sudo apt install -y ffmpeg`
-  - macOS: `brew install ffmpeg`
-
-#### Install & Launch
+You'll need [`uv`](https://docs.astral.sh/uv/) and `ffmpeg`/`ffprobe` installed (`sudo apt install ffmpeg` on Ubuntu/WSL2, `brew install ffmpeg` on macOS). An NVIDIA GPU makes training and separation much faster, though Apple Silicon (MPS) and CPU work too.
 
 **Linux / macOS:**
 ```bash
@@ -85,110 +71,70 @@ uv sync --extra notebook
 uv run jupyter lab michael_bubblai.ipynb
 ```
 
-**Windows (WSL2 Ubuntu — recommended for NVIDIA GPUs):**
-Put the `uv` virtual environment on native WSL ext4 storage for fast package installs:
+**Windows (WSL2 Ubuntu):**
+Keep the virtualenv on Linux ext4 storage instead of `/mnt/c` so installs don't crawl:
 ```bash
 git clone https://github.com/kuscar/michael-bubblai.git
 cd michael-bubblai
 UV_PROJECT_ENVIRONMENT=$HOME/.venvs/michael-bubblai uv sync --extra notebook
 UV_PROJECT_ENVIRONMENT=$HOME/.venvs/michael-bubblai uv run jupyter lab michael_bubblai.ipynb --no-browser --ip=127.0.0.1 --port=8888
 ```
-Open the `http://127.0.0.1:8888/lab?...` URL printed in the terminal.
+Then open the `http://127.0.0.1:8888/lab?...` link printed in your terminal.
 
 ---
 
-## Step-by-Step Guide (`michael_bubblai.ipynb`)
+## Using the notebook
 
-Run the cells top-to-bottom (`Shift + Enter`):
+Run cells top-to-bottom (`Shift + Enter`):
 
-### Step 0 — Bootstrap & ML Engine Setup (`0.1` & `0.2`)
-- **Cell `0.1`:** Detects local vs. Colab environment and mounts Google Drive (on Colab).
-- **Cell `0.2`:** Verifies `ffmpeg`, `ffprobe`, and GPU status, installs isolated virtualenvs (`.venvs/sep` for `audio-separator` and `.venvs/rvc` for Applio), and downloads pretrained RVC base weights on first run.
-- After the first run, everything is cached on disk and Cells `0.1`–`0.2` finish in ~1–2 seconds.
+1. **Cells `0.1` & `0.2` (Setup):** Checks `ffmpeg` and your GPU, sets up isolated virtualenvs for `audio-separator` and Applio, and downloads the base RVC weights the first time. After that, these cells take ~1–2 seconds (still run them once whenever you restart the kernel).
+2. **Cell `1.1` (Your voice clips):** Record **10–30 minutes** of yourself singing or speaking in a quiet room (`.wav`, `.mp3`, `.flac`, `.m4a`, or `.ogg`, no lyrics needed).
+   - Locally, just drop your file(s) in `data/uploads/` and leave `CLIPS_FOLDER = ""` (or point `CLIPS_FOLDER` wherever your clips live).
+   - On Colab, leave `CLIPS_FOLDER = ""` to upload from your browser.
+   - Once your voice is trained, **skip Cell `1.1`** next time — re-running it resets `profile.json` back to `clips_ready`.
+3. **Cell `2.1` (Train):** Trains your RVC v2 model and prints live epoch/batch progress.
+   - `EPOCHS = 250`, `BATCH_SIZE = 16` (drop to `8` if you run out of VRAM), `CACHE_DATA_IN_GPU = True`.
+   - On multi-GPU machines, `detect_best_gpu_index()` automatically picks the GPU with the most VRAM.
+   - Checkpoints save every 25 epochs, so if training gets interrupted, re-running Cell `2.1` picks back up from the last checkpoint.
+   - **You only train once per voice.** After it finishes, your model lives in `data/voices/<VOICE_ID>/model/`.
+4. **Cell `3.1` (Generate a cover):** Paste a YouTube URL, set `TARGET_VOICE_ID` to your voice name, and run it.
+   - `PITCH_SHIFT` (`0`): leave at `0` (or `±12` for an octave shift) — shifting by other values puts the vocal out of key with the band.
+   - `INDEX_RATE` (`0.95`): how hard to pull the voice toward your training clips (`0.0`–`1.0`).
+   - `PROTECT` (`0.05`): keeps original consonants/breaths (`0.0`–`0.5`). Lower values mean less of the original singer bleeding through.
+   - `VOLUME_ENVELOPE` (`0.85`): blends your voice's natural volume envelope vs. the original singer's dynamics (`0.0`–`1.0`).
+   - `LEAD_GAIN_DB` (`2.0`) & `INSTRUMENTAL_GAIN_DB` (`-1.5`): loudness is auto-matched to the original lead vocal first, then these trims are applied.
+   - `ISOLATE_LEAD_VOCALS` (`True`): separates lead vocals from backing harmonies before converting.
+5. **Cell `4.1` (Preview):** Plays `final.mp4` inline and shows where it's saved (`data/jobs/<job_id>/output/final.mp4`).
 
-### Step 1 — Prepare Your Voice Clips (`1.1`)
-- Gather **10–30 minutes** of clean, dry recordings of your voice (`.wav`, `.mp3`, `.flac`, `.m4a`, or `.ogg`). **No lyrics or transcripts needed.**
-- **Local:** Drop one or more files into `data/uploads/` (picked up automatically when `CLIPS_FOLDER = ""`), or set `CLIPS_FOLDER` to any folder path.
-- **Colab:** Leave `CLIPS_FOLDER = ""` to upload via the browser file picker, or point to a Google Drive folder.
-- Set `VOICE_ID` (e.g. `"my_crooner_voice"`) and run Cell `1.1`.
-- *Important:* Once your voice finishes training in Step 2, **skip Cell `1.1`** in future sessions (re-running it resets `profile.json` back to `clips_ready`).
-
-### Step 2 — Train Your RVC v2 Voice Model (`2.1`)
-- Defaults:
-  - `EPOCHS = 250` *(sweet spot for ~20–35 min of audio; avoid overtraining past ~300 epochs)*
-  - `BATCH_SIZE = 16` *(lower to `8` on 8–12 GB VRAM GPUs if needed)*
-  - `SAMPLE_RATE = 40000` *(or `48000`)*
-  - `GPU_ID = detect_best_gpu_index()` *(auto-selects the highest-VRAM GPU on multi-GPU systems)*
-  - `CACHE_DATA_IN_GPU = True` *(caches training audio in VRAM for faster epochs)*
-- Streams live `[1/4]`–`[4/4]` stage banners and epoch/batch progress directly in the cell output.
-- Saves checkpoints every 25 epochs — if interrupted, re-running Cell `2.1` resumes automatically.
-- Once complete, your reusable `.pth` and `.index` files are saved in `data/voices/<VOICE_ID>/model/`.
-
-### Step 3 — Generate a YouTube Cover (`3.1`)
-Set `YOUTUBE_URL` and `TARGET_VOICE_ID`, then tune any controls you need:
-
-| Parameter | Default | Description |
-| --- | --- | --- |
-| `YOUTUBE_URL` | — | YouTube song or 1-hour compilation URL |
-| `TARGET_VOICE_ID` | `"my_crooner_voice"` | Trained voice profile ID from Step 1–2 |
-| `PITCH_SHIFT` | `0` | Semitone shift (`0` keeps original key; only `0`, `+12`, or `-12` stays in key with the untouched instrumental) |
-| `INDEX_RATE` | `0.95` | Strength of FAISS voice retrieval (`0.0`–`1.0`; higher = stronger voice likeness) |
-| `PROTECT` | `0.05` | Preserves original singer's voiceless consonants/breaths (`0.0`–`0.5`; lower = less original singer bleed) |
-| `VOLUME_ENVELOPE` | `0.85` | Blends your model's natural envelope vs. the original singer's dynamics (`0.0`–`1.0`) |
-| `ISOLATE_LEAD_VOCALS` | `True` | Separates lead vocals from backing harmonies/choirs before voice conversion |
-| `LEAD_GAIN_DB` | `2.0` | Fine gain trim (dB) applied *after* automatic vocal loudness matching |
-| `INSTRUMENTAL_GAIN_DB` | `-1.5` | Instrumental gain trim (dB) |
-| `BACKING_GAIN_DB` | `0.0` | Backing vocal gain trim (dB) |
-| `CHUNK_SECONDS` | `300` | Chunk size in seconds for bounded VRAM and resume checkpoints |
-| `CLEANUP_INTERMEDIATE` | `False` | Remove intermediate WAVs/chunks once `final.mp4` is created |
-
-### Step 4 — Preview & Find Your Video (`4.1`)
-- Run Cell `4.1` to list saved voices/jobs and preview `final.mp4` inline.
-- Final output path: `data/jobs/<job_id>/output/final.mp4` (or under `/content/drive/MyDrive/michael-bubblai/jobs/` on Colab).
-
-> **Returning later?** Once your voice is trained, you only need to run **Cell `0.1` → `0.2` → `3.1` → `4.1`**.
+Next time you open the notebook to make another song with the same voice, you only need to run **`0.1` → `0.2` → `3.1` → `4.1`**.
 
 ---
 
-## Tips for Best Voice Quality
+## A few tips that actually make a difference
 
-- **Record dry with headphones:** Sing in a quiet room with minimal echo and zero backing music leaking into the microphone.
-- **Record across your full pitch and dynamic range:** Include soft low verses, relaxed mid-range phrases, and louder, higher sustained chorus notes so RVC has real examples of your voice at peak intensity.
-- **Test on a short song first:** Run a 2–3 minute track to dial in `INDEX_RATE`, `PROTECT`, and `LEAD_GAIN_DB` before running a 1-hour compilation.
-- **Compare intermediate checkpoints if needed:** Applio saves `.pth` weights every 25 epochs under `data/cache/applio/logs/<VOICE_ID>/` if you want to compare an earlier checkpoint (near lowest generator loss) with the final epoch.
-
----
-
-## FAQ & Troubleshooting
-
-- **Do I need lyrics or transcripts?**
-  No. RVC v2 learns vocal timbre directly from audio and automatically preserves the original YouTube song's lyrics, timing, and melody.
-- **Will it retrain my voice every time I generate a new song?**
-  No. Your trained `.pth` and `.index` are persisted under `data/voices/<VOICE_ID>/model/` and automatically reused whenever you run Cell `3.1`.
-- **What if Colab disconnects halfway through a 1-hour compilation?**
-  With Google Drive enabled, every finished 5-minute chunk is checkpointed in `job.json`. Re-run Cells `0.1`, `0.2`, and `3.1` with the same `YOUTUBE_URL` and `TARGET_VOICE_ID` to resume automatically.
-- **Why do some loud/high chorus phrases still sound slightly like the original singer?**
-  Increase `INDEX_RATE` toward `1.0`, lower `PROTECT` toward `0.0`, and make sure your training clips include louder/higher sung notes in that pitch range.
-- **Slow ML installs on Windows WSL2?**
-  Keep the project repo inside your WSL home directory (`~/michael-bubblai`), or symlink `.venvs/sep` and `.venvs/rvc` onto native WSL ext4 storage to avoid NTFS (`/mnt/c`) file I/O overhead.
+- **Sing dry with headphones.** Any background music or room echo bleeding into your mic hurts RVC quality more than anything else.
+- **Give it range.** If you only record soft, low verses, loud high choruses will still sound a bit like the original singer. Mix in some louder belted phrases and higher sustained notes.
+- **Test on a 3-minute song first.** Dial in `INDEX_RATE`, `PROTECT`, and `LEAD_GAIN_DB` before committing to a 1-hour video.
+- **Don't overcook the epochs.** Around `200–250` epochs for 20–35 minutes of audio is usually the sweet spot. If `250e` ever sounds slightly metallic, Applio saves intermediate checkpoints every 25 epochs in `data/cache/applio/logs/<VOICE_ID>/` that you can swap in without retraining.
+- **WSL2 speed tip:** If your repo is on `/mnt/c/...`, symlinking `.venvs/sep` and `.venvs/rvc` to folders under your WSL home directory makes installing PyTorch and Applio way faster.
 
 ---
 
-## Storage Layout
+## Where files go
 
-All runtime data, media, models, and caches live in gitignored paths (`data/` locally or `/content/drive/MyDrive/michael-bubblai/` on Colab):
+Everything heavy stays inside gitignored `data/` (or Google Drive on Colab):
 
 ```text
 data/
-├── uploads/               # Drop local voice recording clips here
-├── voices/<voice_id>/     # Normalized WAVs, profile.json, train.log, model (.pth + .index)
-├── jobs/<job_id>/         # Source media, resumable chunk stems, job.json, output/final.mp4
-└── cache/                 # Cached Applio checkout, RVC pretrained weights, audio-separator models
+├── uploads/               # your local voice clips
+├── voices/<voice_id>/     # prepared WAVs, profile.json, train.log, trained .pth + .index
+├── jobs/<job_id>/         # downloaded video, chunk stems, job.json, output/final.mp4
+└── cache/                 # Applio repo, RVC base weights, audio-separator models
 ```
 
 ---
 
-## Development & Tests
+## Dev & tests
 
 ```bash
 uv sync --extra dev
@@ -197,20 +143,12 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-See [AGENTS.md](AGENTS.md) for architecture details, coding standards, and the Git/PR workflow.
+See [AGENTS.md](AGENTS.md) for code conventions and the issue/PR workflow.
 
 ---
 
-## Credits
+## Credits & responsible use
 
-Built on top of open-source audio & ML projects:
-- [Applio / RVC v2](https://github.com/IAHispano/Applio) for singing voice conversion and training
-- [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer, Mel-Band RoFormer Karaoke, HTDemucs) for two-stage lead vocal isolation
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) & [FFmpeg](https://ffmpeg.org/) for media download, chunking, mixing, and lossless remuxing
-- [uv](https://docs.astral.sh/uv/) for fast, reproducible Python environment management
+Powered by [Applio / RVC v2](https://github.com/IAHispano/Applio), [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer, Mel-Band RoFormer Karaoke, HTDemucs), [yt-dlp](https://github.com/yt-dlp/yt-dlp), [FFmpeg](https://ffmpeg.org/), and [uv](https://docs.astral.sh/uv/).
 
----
-
-## Responsible Use & Legal Notice
-
-Only train voice models on **your own voice** or on voices for which you have **explicit consent**. Generated covers are intended for personal, non-commercial use — please respect the copyrights of original artists, labels, and content creators as well as YouTube's Terms of Service.
+Please only clone your own voice (or someone's voice with their clear permission), and keep generated covers for personal, non-commercial use in line with copyright law and YouTube's Terms of Service. Again, this project has no affiliation with Michael Bublé.
