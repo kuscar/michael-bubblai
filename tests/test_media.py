@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 
@@ -13,7 +14,9 @@ from michael_bubblai.media import (
     compute_chunk_windows,
     mix_stems,
     mux_video_and_audio,
+    prepare_face_photo,
     probe_media,
+    read_jpeg_exif_orientation,
     split_video_and_audio,
     stitch_audio_chunks,
 )
@@ -264,3 +267,37 @@ def test_real_ffmpeg_split_chunk_mix_stitch_and_mux(tmp_path: Path) -> None:
     final_info = probe_media(final_mp4)
     assert final_info.has_video and final_info.has_audio
     assert 4.4 <= final_info.duration_seconds <= 5.5
+
+
+def test_read_jpeg_exif_orientation_and_prepare_face_photo(tmp_path: Path) -> None:
+    # Build minimal valid JPEG with APP1 Exif little-endian TIFF header & Orientation=8
+    tiff = (
+        b"II"
+        + struct.pack("<HI", 42, 8)
+        + struct.pack("<H", 1)
+        + struct.pack("<HHIHH", 0x0112, 3, 1, 8, 0)
+        + struct.pack("<I", 0)
+    )
+    app1_payload = b"Exif\x00\x00" + tiff
+    jpeg = (
+        b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1_payload) + 2) + app1_payload + b"\xff\xd9"
+    )
+    photo = tmp_path / "portrait.jpg"
+    photo.write_bytes(jpeg)
+
+    assert read_jpeg_exif_orientation(photo) == 8
+
+    cmds: list[list[str]] = []
+
+    def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        if cmd[0] == "ffprobe":
+            return _ok_proc(json.dumps({"format": {}, "streams": [{"codec_type": "video"}]}))
+        Path(cmd[-1]).write_bytes(b"png")
+        return _ok_proc()
+
+    out = tmp_path / "out.png"
+    prepare_face_photo(photo, out, runner=fake_runner)
+    ffmpeg_cmd = next(c for c in cmds if c[0] == "ffmpeg")
+    vf = ffmpeg_cmd[ffmpeg_cmd.index("-vf") + 1]
+    assert vf.startswith("transpose=2,scale=")
