@@ -174,7 +174,7 @@ Closes #12
 - **Language & Environment:** Python 3.11 managed via **`uv`** (`pyproject.toml`, `.python-version`, `uv.lock`). Compatible with both local `uv run jupyter lab` and **Google Colab** (CUDA T4/L4/A100 GPUs).
 - **Interactive UI:** Single **Jupyter Notebook** (`michael_bubblai.ipynb`) at the repository root, using clean helper functions/widgets from `src/michael_bubblai/` and inline `IPython.display` audio/video previews.
 - **Voice Cloning / Singing Voice Conversion Engine:** **RVC v2 via Applio core**
-  - *Why:* High-fidelity singing voice conversion trained on 5–10+ minutes of user voice clips, with headless programmatic execution (`preprocess` → `extract` → `train` → `create-index` → `infer`).
+  - *Why:* High-fidelity singing voice conversion trained on 5–10+ minutes of user voice clips, with headless programmatic execution (`preprocess` → `extract` → `train` → `index` → `infer`).
   - *Defaults:* `rmvpe` pitch ($f_0$) extraction, `contentvec` embedder, 40kHz or 48kHz target sample rate, FAISS feature index retrieval.
   - *Modularity:* Wrap behind clean internal service interfaces (`VoiceTrainer`, `VoiceConverter`) so engine versions, dependency isolation (e.g., optional `uv` sub-venvs if Applio pins diverge from `audio-separator`), or parameters can evolve without rewriting pipeline or notebook code.
   - *(Note: Do **not** use NVIDIA Parakeet for voice cloning—Parakeet is an ASR speech-to-text model, not a singing voice conversion model.)*
@@ -212,7 +212,7 @@ Closes #12
    - Stage 1 (BS-RoFormer): `chunk.wav` → `all_vocals.wav` + `instrumental.wav`.
    - Stage 2 (Karaoke Lead/Backing): `all_vocals.wav` → `lead_vocals.wav` + `backing_vocals.wav`.
 5. **Singing Voice Conversion (RVC v2 Inference):**
-   - Convert **only `lead_vocals.wav`** using the selected voice profile's `.pth` and `.index` (`rmvpe`, defaults: `pitch=0`, `index_rate=0.7`, `rms_mix_rate=0.25`, `protect=0.33`).
+   - Convert **only `lead_vocals.wav`** using the selected voice profile's `.pth` and `.index` (`rmvpe`, defaults: `pitch=0`, `index_rate=0.95`, `rms_mix_rate=0.85`, `protect=0.05`).
    - Output `cloned_lead_vocals.wav`.
 6. **Mix & Crossfade-Stitch (`ffmpeg`):**
    - Mix `cloned_lead_vocals.wav` + `backing_vocals.wav` + `instrumental.wav` per chunk (or crossfade-stitch full stems first, then mix) with configurable lead-vocal/accompaniment gain and clipping protection (limiter/loudness normalization) into `final_audio.wav`.
@@ -227,14 +227,19 @@ Closes #12
 ```text
 michael-bubblai/
 ├── AGENTS.md                        # Agent & contributor instructions (this file)
+├── CONTRIBUTING.md                  # Contributor guide
+├── LICENSE                          # MIT License
 ├── README.md                        # "Open in Colab" badge, local uv quickstart, usage guide
+├── SECURITY.md                      # Security & safe usage policy
 ├── pyproject.toml                   # uv dependencies, ruff, pytest configuration
 ├── .python-version                  # 3.11
 ├── .gitignore                       # Ignore data/, .venv/, .venvs/, caches, media, checkpoints
+├── .github/                         # Issue & PR templates
 ├── michael_bubblai.ipynb            # Single interactive Colab & local Jupyter Notebook
 ├── src/
 │   └── michael_bubblai/
 │       ├── __init__.py
+│       ├── bootstrap.py             # Environment checks, GPU selection, and ML venv setup
 │       ├── config.py                # Pydantic settings & local/Google Drive StoragePaths
 │       ├── state.py                 # Voice profile metadata & resumable job/chunk state (JSON)
 │       ├── youtube.py               # URL validation & safe yt-dlp download wrapper
