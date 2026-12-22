@@ -49,6 +49,29 @@ class VoiceProfile(BaseModel):
     updated_at: datetime = Field(default_factory=_utc_now)
 
 
+class FaceStatus(StrEnum):
+    """Lifecycle status for a face profile."""
+
+    CREATED = "created"
+    PREPARING = "preparing"
+    READY = "ready"
+    FAILED = "failed"
+
+
+class FaceProfile(BaseModel):
+    """Metadata for a user face profile and its verified reference photos."""
+
+    face_id: str
+    display_name: str
+    status: FaceStatus = FaceStatus.CREATED
+    photo_files: list[str] = Field(default_factory=list)
+    rejected_files: list[str] = Field(default_factory=list)
+    valid_face_count: int = 0
+    error: str | None = None
+    created_at: datetime = Field(default_factory=_utc_now)
+    updated_at: datetime = Field(default_factory=_utc_now)
+
+
 class JobStage(StrEnum):
     """Pipeline stage for a YouTube cover job."""
 
@@ -59,6 +82,7 @@ class JobStage(StrEnum):
     SEPARATING = "separating"
     CONVERTING = "converting"
     MIXING = "mixing"
+    FACE_SWAPPING = "face_swapping"
     MUXING = "muxing"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -101,11 +125,19 @@ class CoverJobState(BaseModel):
     auto_tune_summary: str | None = None
     vocal_presence_enhance: bool = True
     isolate_lead_vocals: bool = True
+    face_id: str | None = None
+    face_swap_enabled: bool = False
+    face_selector_mode: str = "many"
+    face_swapper_model: str = "hyperswap_1a_256"
+    face_enhancer_enabled: bool = True
     source_media_path: str | None = None
     video_only_path: str | None = None
+    swapped_video_path: str | None = None
+    face_swap_done: bool = False
     audio_wav_path: str | None = None
     chunks: list[ChunkCheckpoint] = Field(default_factory=list)
     final_audio_path: str | None = None
+    muxed_video_path: str | None = None
     final_output_path: str | None = None
     error: str | None = None
     created_at: datetime = Field(default_factory=_utc_now)
@@ -151,9 +183,36 @@ class StateStore:
                 )
         return profiles
 
+    def save_face(self, profile: FaceProfile) -> FaceProfile:
+        profile.face_id = sanitize_id(profile.face_id)
+        profile.updated_at = _utc_now()
+        target = self.paths.face_profile_path(profile.face_id)
+        _atomic_write_text(target, profile.model_dump_json(indent=2))
+        return profile
+
+    def load_face(self, face_id: str) -> FaceProfile:
+        target = self.paths.face_profile_path(face_id)
+        if not target.exists():
+            raise FileNotFoundError(f"Face profile not found: {face_id}")
+        return FaceProfile.model_validate_json(target.read_text(encoding="utf-8"))
+
+    def list_faces(self) -> list[FaceProfile]:
+        profiles: list[FaceProfile] = []
+        if not self.paths.faces_root.exists():
+            return profiles
+        for entry in sorted(self.paths.faces_root.iterdir()):
+            profile_file = entry / "profile.json"
+            if entry.is_dir() and profile_file.exists():
+                profiles.append(
+                    FaceProfile.model_validate_json(profile_file.read_text(encoding="utf-8"))
+                )
+        return profiles
+
     def save_job(self, job: CoverJobState) -> CoverJobState:
         job.job_id = sanitize_id(job.job_id)
         job.voice_id = sanitize_id(job.voice_id)
+        if job.face_id is not None:
+            job.face_id = sanitize_id(job.face_id)
         job.updated_at = _utc_now()
         target = self.paths.job_state_path(job.job_id)
         _atomic_write_text(target, job.model_dump_json(indent=2))

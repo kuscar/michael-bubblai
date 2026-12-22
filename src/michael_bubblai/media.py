@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import wave
 from collections.abc import Callable
@@ -154,6 +155,103 @@ def prepare_voice_clip(
     ]
     runner(cmd, log_path=log_path)
     return info.duration_seconds
+
+
+_EXIF_ORIENTATION_FILTERS: dict[int, str] = {
+    2: "hflip",
+    3: "hflip,vflip",
+    4: "vflip",
+    5: "transpose=0",
+    6: "transpose=1",
+    7: "transpose=3",
+    8: "transpose=2",
+}
+
+
+def read_jpeg_exif_orientation(path: Path) -> int | None:
+    """Read the EXIF Orientation tag (1-8) from a JPEG file header, or return None."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None
+
+    pos = 2
+    while pos + 4 <= len(data):
+        if data[pos] != 0xFF:
+            break
+        marker = data[pos + 1]
+        pos += 2
+        if marker in (0xD9, 0xDA):  # EOI / SOS
+            break
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            continue
+        seg_len = struct.unpack(">H", data[pos : pos + 2])[0]
+        if seg_len < 2 or pos + seg_len > len(data):
+            break
+        seg = data[pos + 2 : pos + seg_len]
+        pos += seg_len
+        if marker != 0xE1 or not seg.startswith(b"Exif\x00\x00"):
+            continue
+
+        tiff = seg[6:]
+        if len(tiff) < 8:
+            return None
+        endian = "<" if tiff[:2] == b"II" else (">" if tiff[:2] == b"MM" else None)
+        if endian is None:
+            return None
+        ifd_offset = struct.unpack(f"{endian}I", tiff[4:8])[0]
+        if ifd_offset + 2 > len(tiff):
+            return None
+        num_entries = struct.unpack(f"{endian}H", tiff[ifd_offset : ifd_offset + 2])[0]
+        entry_pos = ifd_offset + 2
+        for _ in range(num_entries):
+            if entry_pos + 12 > len(tiff):
+                break
+            tag, _, _, val_bytes = struct.unpack(f"{endian}HHI4s", tiff[entry_pos : entry_pos + 12])
+            entry_pos += 12
+            if tag == 0x0112:
+                return int(struct.unpack(f"{endian}H", val_bytes[:2])[0])
+        return None
+    return None
+
+
+def prepare_face_photo(
+    src: Path,
+    dest_png: Path,
+    *,
+    max_dimension: int = 1920,
+    log_path: Path | None = None,
+    runner: CommandRunner = run_media_command,
+) -> Path:
+    """Validate an uploaded face photo via ffprobe and normalize it to an upright RGB PNG."""
+    info = probe_media(src, runner=runner)
+    if not info.has_video:
+        raise ValueError(f"File {src.name} is not a valid image.")
+
+    dest_png.parent.mkdir(parents=True, exist_ok=True)
+    filters: list[str] = []
+    orientation = read_jpeg_exif_orientation(src)
+    if orientation in _EXIF_ORIENTATION_FILTERS:
+        filters.append(_EXIF_ORIENTATION_FILTERS[orientation])
+    filters.append(
+        f"scale='min({max_dimension},iw)':'min({max_dimension},ih)'"
+        ":force_original_aspect_ratio=decrease"
+    )
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(src),
+        "-vf",
+        ",".join(filters),
+        "-frames:v",
+        "1",
+        str(dest_png),
+    ]
+    runner(cmd, log_path=log_path)
+    return dest_png
 
 
 def split_video_and_audio(

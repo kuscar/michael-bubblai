@@ -8,6 +8,8 @@ from michael_bubblai.config import StoragePaths
 from michael_bubblai.state import (
     ChunkCheckpoint,
     CoverJobState,
+    FaceProfile,
+    FaceStatus,
     JobStage,
     StateStore,
     VoiceProfile,
@@ -70,9 +72,30 @@ def test_cover_job_checkpoint_persistence(tmp_path: Path) -> None:
     assert [j.job_id for j in store.list_jobs()] == ["buble-fireplace"]
 
 
+def test_face_profile_roundtrip_and_list(tmp_path: Path) -> None:
+    store = StateStore(StoragePaths(tmp_path))
+    profile = FaceProfile(
+        face_id="my_face",
+        display_name="My Face",
+        status=FaceStatus.READY,
+        photo_files=["000_front.png", "001_side.png"],
+        rejected_files=["002_blur.png"],
+        valid_face_count=2,
+    )
+    store.save_face(profile)
+
+    loaded = store.load_face("my_face")
+    assert loaded.display_name == "My Face"
+    assert loaded.status == FaceStatus.READY
+    assert loaded.valid_face_count == 2
+    assert [f.face_id for f in store.list_faces()] == ["my_face"]
+
+
 def test_missing_voice_or_job_raises(tmp_path: Path) -> None:
     store = StateStore(StoragePaths(tmp_path))
     with pytest.raises(FileNotFoundError):
         store.load_voice("nonexistent")
+    with pytest.raises(FileNotFoundError):
+        store.load_face("nonexistent")
     with pytest.raises(FileNotFoundError):
         store.load_job("nonexistent")
